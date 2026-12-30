@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="page-key" content="__PAGE_KEY__">
+  <title>GPTFree 账号管理</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icon.svg" width="44" height="44" alt="">
+      <div class="brand"><h1>GPTFree 账号池</h1><small id="time">正在读取本地记录…</small></div>
+      <nav aria-label="管理操作">
+        <button id="refresh" aria-label="刷新列表" title="刷新列表" data-icon="refresh"></button>
+        <button id="audit" data-icon="history">操作记录</button>
+        <button id="sync" data-icon="sync">本机同步</button>
+        <button id="add" class="primary" data-icon="plus">登记账号</button>
+      </nav>
+    </header>
+    <div id="notice" role="status" hidden></div>
+    <div id="warning" role="alert" hidden></div>
+    <section id="summary" aria-label="按健康状态筛选"></section>
+    <section class="panel" aria-label="管理列表">
+      <div class="tools">
+        <label class="search" data-icon="search"><input type="search" id="search" placeholder="搜索邮箱、编号、标签或备注" aria-label="搜索已显示的账号信息"></label>
+        <select id="group" aria-label="筛选分组"><option value="">全部分组</option><option value="normal">常用组</option><option value="burner">备用组</option></select>
+        <select id="tag" aria-label="筛选标签"><option value="">全部标签</option></select>
+        <select id="order" aria-label="排序方式"><option value="recent">最新登记</option><option value="health">健康度升序</option><option value="quota">额度升序</option><option value="checked">最近检查</option></select>
+      </div>
+      <div id="bulk" hidden>
+        <strong id="picked"></strong>
+        <button id="move">调整分组</button><button id="pause">暂停</button><button id="resume">恢复</button><button id="remove" class="danger">移除</button><button id="clear">取消选择</button>
+      </div>
+      <div class="columns" id="head" hidden>
+        <input type="checkbox" id="all" aria-label="全选当前页">
+        <span>账号 / 分组</span><span>健康度</span><span>图片额度 / 检查时间</span><span>成功 / 失败</span><span>标签与备注</span><span>编辑</span>
+      </div>
+      <div id="list"></div>
+      <div id="empty"><h2 id="emptyTitle">正在读取…</h2><p id="emptyText"></p><button id="reset" hidden>清空筛选</button></div>
+      <footer hidden id="pages"><span id="total"></span><button id="prev" aria-label="上一页" data-icon="left"></button><span id="page"></span><button id="next" aria-label="下一页" data-icon="right"></button></footer>
+    </section>
+    <p class="footnote" data-icon="shield">独立管理库 · 分组、暂停和移除只影响此列表，不改变原号池调度。额度来自本机统计，并非实时查询。</p>
+  </main>
+  <dialog id="modal" aria-labelledby="title">
+    <form id="editor" autocomplete="off">
+      <h2 id="title"></h2><p id="intro"></p>
+      <label id="addresses" hidden>邮箱<textarea id="emails" rows="7" spellcheck="false" placeholder="每行一个邮箱，重复项会自动跳过"></textarea></label>
+      <label id="destination" hidden>分组<select id="target"><option value="normal">常用组</option><option value="burner">备用组</option></select></label>
+      <div id="metadata" hidden>
+        <label>标签<input id="tags" placeholder="用逗号分隔，最多 12 个"></label>
+        <label>备注<textarea rows="4" maxlength="240" id="note" placeholder="最多 240 字，勿填写敏感信息"></textarea></label>
+      </div>
+      <div id="history" hidden></div>
+      <p role="alert" id="error" hidden></p>
+      <div class="actions"><button type="button" id="cancel">取消</button><button type="submit" class="primary" id="confirm">确定</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

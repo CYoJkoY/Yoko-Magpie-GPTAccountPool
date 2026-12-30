@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, test } from "node:test";
+import { accountHealth } from "../lib/account-health.mjs";
+import { appendAccountAudit, readAccountAudit } from "../lib/account-audit.mjs";
+import { mergeAccountMeta, normalizeAccountMeta } from "../lib/account-meta.mjs";
+import { createManager, InputError } from "../lib/manager.mjs";
+import { readVault } from "../lib/pool-vault.mjs";
+
+const roots = [];
+async function root() {
+  const path = await mkdtemp(join(tmpdir(), "gptpool-"));
+  roots.push(path);
+  return path;
+}
+afterEach(async () => Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true }))));
+
+async function register(manager, emails, group = "normal") {
+  const before = await manager.snapshot();
+  return manager.apply({ action: "import", revision: before.revision, emails, group });
+}
+
+test("normalizes metadata without changing pause timestamps", () => {
+  const paused = normalizeAccountMeta({ note: "  test  ", tags: ["A", "a", "b"], disabled: true, disabledAt: "2026-01-01T00:00:00Z" });
+  assert.deepEqual(paused.tags, ["A", "b"]);
+  assert.equal(mergeAccountMeta(paused, { disabled: true }).disabledAt, paused.disabledAt);
+  assert.equal(mergeAccountMeta(paused, { disabled: false }).disabledAt, null);
+  assert.equal(normalizeAccountMeta({ note: "x".repeat(300) }).note.length, 240);
+});
+
+test("explicit sync projects only new email and group and never modifies the source", async () => {
+  const path = await root();
+  const manager = createManager(path);
+  await register(manager, "first@example.com");
+  const current = await manager.snapshot();
+  await manager.apply({ action: "meta", ids: [current.accounts[0].id], tags: "old", note: "keep", revision: current.revision });
+  const key = randomBytes(32);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const data = Buffer.concat([cipher.update(JSON.stringify([
+    { email: "First@example.com", group: "burner" },
+    { email: "new@example.com", group: "burner", meta: { note: "private" }, other: "private" },
+  ])), cipher.final()]);
+  const source = JSON.stringify({ version: 1, iv: iv.toString("base64"), data: data.toString("base64"), tag: cipher.getAuthTag().toString("base64") });
+  await writeFile(join(path, "master.key"), key);
+  await writeFile(join(path, "pool.enc.json"), source);
+  const sync = async () => manager.apply({ action: "sync", revision: (await manager.snapshot()).revision });
+  assert.equal((await manager.snapshot()).registeredCount, 1);
+  assert.deepEqual(await sync(), { changed: 1, skipped: 1 });
+  assert.deepEqual(await sync(), { changed: 0, skipped: 2 });
+  const { rows } = await readVault(path);
+  assert.equal(rows[0].meta.note, "keep");
+  assert.equal(rows[0].group, "normal");
+  assert.equal(rows[1].group, "burner");
+  assert.equal(JSON.stringify(rows).includes("private"), false);
+  assert.equal(await readFile(join(path, "pool.enc.json"), "utf8"), source);
+  assert.deepEqual(await readFile(join(path, "master.key")), key);
+  await writeFile(join(path, "master.key"), randomBytes(32));
+  await assert.rejects(sync(), InputError);
+  assert.equal((await manager.snapshot()).registeredCount, 2);
+});
+
+test("parallel writes with the same revision cannot overwrite one another", async () => {
+  const path = await root();
+  const writes = ["first", "second"].map(name => createManager(path).apply({
+    action: "import", group: "normal", revision: "", emails: `${name}@example.org`,
+  }));
+  const outcomes = await Promise.allSettled(writes);
+  assert.equal(outcomes.filter(result => result.status === "fulfilled").length, 1);
+  assert.equal(outcomes.find(result => result.status === "rejected").reason.status, 409);
+  assert.equal((await readVault(path)).rows.length, 1);
+});
+
+test("a damaged vault cannot be replaced with an empty registry", async () => {
+  const path = await root();
+  const manager = createManager(path);
+  await register(manager, "test@example.com");
+  const file = join(path, "manager.enc.json");
+  const blob = JSON.parse(await readFile(file, "utf8"));
+  blob.tag = Buffer.alloc(16).toString("base64");
+  await writeFile(file, JSON.stringify(blob));
+  await assert.rejects(manager.snapshot());
+  await assert.rejects(manager.apply({ action: "import", group: "normal", revision: "", emails: "new@example.org" }));
+  assert.equal(await readFile(file, "utf8"), JSON.stringify(blob));
+});
+
+test("audit file rolls over at 200 entries, newest first", async () => {
+  const path = await root();
+  const entries = Array.from({ length: 200 }, (_, count) => JSON.stringify({ action: "group", details: { count } }));
+  const file = join(path, "account-audit.jsonl");
+  await writeFile(file, entries.join("\n"));
+  await appendAccountAudit({ action: "pause", details: { count: 200 } }, { root: path });
+  const rows = await readAccountAudit({ root: path, limit: 300 });
+  assert.equal(rows[0].details.count, 200);
+  assert.equal(rows.at(-1).details.count, 1);
+  assert.equal((await readFile(file, "utf8")).trim().split("\n").length, 200);
+});
+
+test("health separates unknown, paused, and measured accounts", () => {
+  assert.deepEqual(accountHealth({}), { score: null, level: "unknown", reasons: [] });
+  assert.deepEqual(accountHealth({ meta: { disabled: true }, successCalls: 0 }), { score: null, level: "paused", reasons: [] });
+  const health = accountHealth({ quotaStatus: "limited", successCalls: 1, failCalls: 3, consecutiveFails: 3 }, { nowMs: Date.parse("2026-01-01T00:00:00Z") });
+  assert.equal(health.level, "critical");
+  assert.deepEqual(health.reasons.map(reason => reason.code), ["limited", "failure_rate", "consecutive_failures"]);
+});
+
+test("audit keeps facts only and stays bounded", async () => {
+  const path = await root();
+  await appendAccountAudit({
+    action: "meta", at: "2026-01-01T00:00:00Z",
+    details: { count: 2, note: "secret", email: "person@example.com", token: "abc", updated: -1 },
+  }, { root: path });
+  const [entry] = await readAccountAudit({ root: path });
+  assert.deepEqual(entry.details, { count: 2 });
+  assert.equal((await readFile(join(path, "account-audit.jsonl"), "utf8")).includes("person@example.com"), false);
+  assert.equal(await readAccountAudit({ root: path, limit: 9999 }).then(rows => rows.length), 1);
+});
+
+test("import encrypts emails and masks the public snapshot", async () => {
+  const path = await root();
+  const manager = createManager(path);
+  assert.deepEqual(await register(manager, "Person@Example.com\nother@example.org\nperson@example.com"), { changed: 2, skipped: 1 });
+  const source = await readFile(join(path, "manager.enc.json"), "utf8");
+  assert.equal(source.includes("person@example.com"), false);
+  const snapshot = await manager.snapshot();
+  assert.equal(snapshot.accounts.length, 2);
+  assert.equal(snapshot.accounts[0].email.includes("person@example.com"), false);
+  assert.equal(snapshot.accounts[0].id.length, 32);
+  assert.equal((await readVault(path)).rows.length, 2);
+  assert.equal((await register(manager, "person@example.com")).changed, 0);
+});
+
+test("rejects credentials and malformed imports", async () => {
+  const manager = createManager(await root());
+  for (const emails of ["", "person@example.com----password", "not-an-email", "x".repeat(501)]) {
+    await assert.rejects(register(manager, emails), InputError);
+  }
+  await assert.rejects(manager.apply({ action: "import", revision: "", emails: "a@example.com", group: "normal", password: "x" }), InputError);
+});
+
+test("group, metadata, pause, resume, and guarded removal", async () => {
+  const manager = createManager(await root());
+  await register(manager, "one@example.com\ntwo@example.com");
+  let snapshot = await manager.snapshot();
+  const ids = snapshot.accounts.map(account => account.id);
+  await manager.apply({ action: "group", revision: snapshot.revision, ids, group: "burner" });
+  snapshot = await manager.snapshot();
+  assert.ok(snapshot.accounts.every(account => account.group === "burner"));
+  await manager.apply({ action: "meta", revision: snapshot.revision, ids: [ids[0]], tags: "核心, 备用", note: "测试备注" });
+  snapshot = await manager.snapshot();
+  assert.deepEqual(snapshot.accounts.find(account => account.id === ids[0]).meta.tags, ["核心", "备用"]);
+  await assert.rejects(manager.apply({ action: "remove", revision: snapshot.revision, ids }), /先暂停/);
+  await manager.apply({ action: "pause", revision: snapshot.revision, ids });
+  snapshot = await manager.snapshot();
+  assert.ok(snapshot.accounts.every(account => account.health.level === "paused"));
+  await manager.apply({ action: "resume", revision: snapshot.revision, ids });
+  snapshot = await manager.snapshot();
+  assert.ok(snapshot.accounts.every(account => !account.meta.disabled && !account.meta.disabledAt));
+  await manager.apply({ action: "pause", revision: snapshot.revision, ids });
+  snapshot = await manager.snapshot();
+  assert.equal((await manager.apply({ action: "remove", revision: snapshot.revision, ids })).changed, 2);
+  assert.equal((await manager.snapshot()).accounts.length, 0);
+  assert.equal((await manager.audit()).length, 7);
+});
+
+test("rejects stale revisions and oversized metadata", async () => {
+  const manager = createManager(await root());
+  await register(manager, "one@example.com");
+  const snapshot = await manager.snapshot();
+  await manager.apply({ action: "pause", revision: snapshot.revision, ids: [snapshot.accounts[0].id] });
+  await assert.rejects(manager.apply({ action: "resume", revision: snapshot.revision, ids: [snapshot.accounts[0].id] }), /刷新/);
+  const current = await manager.snapshot();
+  await assert.rejects(manager.apply({ action: "meta", revision: current.revision, ids: [current.accounts[0].id], tags: Array.from({ length: 13 }, (_, index) => `tag${index}`).join(","), note: "" }), /12/);
+  await assert.rejects(manager.apply({ action: "meta", revision: current.revision, ids: [current.accounts[0].id], tags: "", note: "x".repeat(241) }), /240/);
+});
+
+test("reads compatible local statistics and tolerates damaged ledgers", async () => {
+  const path = await root();
+  const manager = createManager(path);
+  await register(manager, "one@example.com");
+  const slot = "s" + createHash("sha256").update("one@example.com").digest("hex").slice(0, 10);
+  await writeFile(join(path, "pool-stats.json"), JSON.stringify({ version: 1, accounts: { [slot]: { imageQuota: 4, successCalls: 7, failCalls: 1, quotaCheckedAt: "2026-01-01T00:00:00Z" } } }));
+  let snapshot = await manager.snapshot();
+  assert.equal(snapshot.accounts[0].imageQuota, 4);
+  assert.equal(snapshot.accounts[0].health.level, "good");
+  await writeFile(join(path, "pool-stats.json"), "{damaged");
+  snapshot = await manager.snapshot();
+  assert.match(snapshot.warning, /无法读取本地统计/);
+  assert.equal(snapshot.accounts.length, 1);
+});

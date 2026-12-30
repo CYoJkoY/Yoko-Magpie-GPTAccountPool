@@ -1,0 +1,30 @@
+{
+  "name": "magpie-gptfree-manager",
+  "version": "1.0.0",
+  "description": "Magpie 的本地 GPTFree 账号管理页：加密登记、批量整理、额度与健康度分析。",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": "./index.mjs",
+  "files": ["index.mjs", "lib", "gui", "icon.svg"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node index.mjs",
+    "check": "node --check index.mjs && node --check gui/entry.js && node --check gui/app.js && node --check lib/gui-service.mjs",
+    "test": "node --test test/manager.test.mjs test/service.test.mjs"
+  },
+  "license": "MIT",
+  "keywords": ["magpie", "magpie-plugin", "magpie-page", "gptfree"],
+  "repository": { "type": "git", "url": "git+https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool.git" },
+  "homepage": "https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool#readme",
+  "bugs": "https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool/issues",
+  "magpie": {
+    "name": "GPTFree 账号管理",
+    "page": {
+      "title": "GPTFree 账号管理",
+      "titles": { "zh": "GPTFree 账号管理", "zh-TW": "GPTFree 帳號管理" },
+      "file": "gui/entry.html",
+      "service": { "port": 37991, "option": "port" },
+      "keepAlive": true
+    }
+  }
+}
