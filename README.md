@@ -32,8 +32,11 @@ https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool
 ```text
 npm run check
 npm test
+npm run bench
 npm pack --dry-run
 ```
+
+基准脚本只生成虚构邮箱与本地临时加密数据；在 100/1000 条记录上报告快照、HTTP 读取和批量变更的 p50/p95。开发者可在基准前运行 `git worktree add --detach .reference/perf-baseline <基线提交>`，再运行 `node scripts/benchmark.mjs --baseline .reference/perf-baseline`，用同机、同输入比较旧版与当前版。一次 Node.js 26 / Windows / i5-13500H 测量中，1000 条热缓存快照 p50 为 0.018 ms（基线 7.231 ms，约 404 倍），HTTP 读取 p50 为 3.382 ms（基线 11.830 ms，约 3.5 倍）；100 条热快照 p50 约 57 倍。冷启动和磁盘写入不宣称 100 倍，且冷快照本次测量更慢。结果随机器和 I/O 变化；该提升仅适用于未变化数据的热快照，不代表全部操作或端到端性能保证。
 
 本项目不提供模型代理、供应商侧账号管理、自动切换、账号登录、批量登录或验证绕过功能；使用者须确保账号和数据读取均获授权。当前已验证 Node.js、本机管理 API 和独立 iframe 页面；尚未实测 Magpie 桌面宿主。
 

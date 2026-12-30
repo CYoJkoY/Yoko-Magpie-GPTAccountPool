@@ -5,12 +5,13 @@
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
-  "files": ["index.mjs", "lib", "gui", "icon.svg"],
+  "files": ["index.mjs", "lib", "gui", "icon.svg", "scripts/benchmark.mjs"],
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node index.mjs",
     "check": "node --check index.mjs && node --check gui/entry.js && node --check gui/app.js && node --check lib/gui-service.mjs",
-    "test": "node --test test/manager.test.mjs test/service.test.mjs"
+    "test": "node --test test/manager.test.mjs test/service.test.mjs",
+    "bench": "node scripts/benchmark.mjs"
   },
   "license": "MIT",
   "keywords": ["magpie", "magpie-plugin", "magpie-page", "gptfree"],

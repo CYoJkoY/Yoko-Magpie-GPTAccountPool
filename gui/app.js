@@ -1,4 +1,5 @@
 const byId = id => document.getElementById(id);
+const searchIndex = new WeakMap();
 const icons = {
   refresh: "M20 5v6h-6M4 19v-6h6M4 9a8.4 8.4 0 0 1 16 2M20 15a8.4 8.4 0 0 1-16-2",
   history: "M3 4v6h6M4 9a8.8 8.8 0 1 1 0 7M12 7v5l3 2",
@@ -37,6 +38,7 @@ const selected = new Set();
 const modal = byId("modal");
 const pageKey = document.querySelector('meta[name="page-key"]').content;
 let snapshot = { accounts: [] };
+let sortCache;
 let visible = [];
 let statusFilter = "all";
 let page = 1;
@@ -44,6 +46,11 @@ let action;
 let targets;
 let busy = false;
 let expired = false;
+function indexRow(row) {
+  const value = [row.email, `#${row.slot}`, row.meta.note, ...row.meta.tags].join("\u0000").toLocaleLowerCase();
+  searchIndex.set(row, value);
+  return value;
+}
 
 function date(value) {
   return value ? new Date(value).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) : "未检查";
@@ -122,15 +129,21 @@ function render() {
   const query = byId("search").value.trim().toLowerCase();
   const tag = byId("tag").value;
   const group = byId("group").value;
-  const matches = snapshot.accounts.filter(row => (!group || row.group === group) && (!tag || row.meta.tags.includes(tag)) &&
-    (statusFilter === "all" || category(row) === statusFilter) && [row.email, `#${row.slot}`, row.meta.note, ...row.meta.tags].some(value => value.toLowerCase().includes(query)));
+  let matches = snapshot.accounts.filter(row => (!group || row.group === group) && (!tag || row.meta.tags.includes(tag)) &&
+    (statusFilter === "all" || category(row) === statusFilter) && (!query || (searchIndex.get(row) || indexRow(row)).includes(query)));
   const sorts = {
     recent: (first, second) => Date.parse(second.addedAt) - Date.parse(first.addedAt),
     checked: (first, second) => (Date.parse(second.quotaCheckedAt) || 0) - (Date.parse(first.quotaCheckedAt) || 0),
     health: (first, second) => (first.health.score ?? Infinity) - (second.health.score ?? Infinity),
     quota: (first, second) => (first.imageQuota ?? Infinity) - (second.imageQuota ?? Infinity),
   };
-  matches.sort(sorts[byId("order").value]);
+  const order = byId("order").value;
+  const key = [snapshot.revision, query, tag, group, statusFilter, order].join("\u0000");
+  if (sortCache?.key === key) matches = sortCache.rows;
+  else {
+    matches.sort(sorts[order]);
+    sortCache = { key, rows: matches };
+  }
   const pages = Math.max(1, Math.ceil(matches.length / pageSize));
   page = Math.min(page, pages);
   visible = matches.slice((page - 1) * pageSize, page * pageSize);
@@ -161,6 +174,7 @@ async function load() {
   byId("list").inert = byId("bulk").inert = true;
   try {
     snapshot = await api("accounts");
+    for (const row of snapshot.accounts) indexRow(row);
     const tags = new Set(snapshot.accounts.flatMap(row => row.meta.tags));
     const current = byId("tag").value;
     byId("tag").replaceChildren(new Option("全部标签", ""), ...Array.from(tags).sort().map(tag => new Option(tag, tag)));

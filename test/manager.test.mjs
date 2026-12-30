@@ -191,3 +191,39 @@ test("reads compatible local statistics and tolerates damaged ledgers", async ()
   assert.match(snapshot.warning, /无法读取本地统计/);
   assert.equal(snapshot.accounts.length, 1);
 });
+
+test("snapshot cache invalidates on external edits and expires time-based health", async () => {
+  const path = await root();
+  let now = Date.parse("2026-01-01T00:00:00Z");
+  const manager = createManager(path, { now: () => now });
+  await register(manager, "one@example.com");
+  const ledgerPath = join(path, "pool-stats.json");
+  const key = "s" + createHash("sha256").update("one@example.com").digest("hex").slice(0, 10);
+  await writeFile(ledgerPath, JSON.stringify({ version: 1, accounts: { [key]: { imageQuota: 3, cooldownUntil: "2026-01-01T00:00:01Z" } } }));
+  const first = await manager.snapshot();
+  assert.equal((await manager.snapshot()), first);
+  assert.throws(() => { first.accounts[0].meta.tags.push("mutated"); }, TypeError);
+  now += 1001;
+  const expired = await manager.snapshot();
+  assert.notEqual(expired, first);
+  assert.ok(expired.accounts[0].health.score > first.accounts[0].health.score);
+  await writeFile(ledgerPath, JSON.stringify({ version: 1, accounts: { [key]: { imageQuota: 0 } } }));
+  const changed = await manager.snapshot();
+  assert.equal(changed.accounts[0].quotaStatus, "limited");
+  assert.notEqual(changed, expired);
+});
+
+test("snapshot cache invalidates after another manager changes the vault", async () => {
+  const path = await root();
+  const first = createManager(path);
+  const second = createManager(path);
+  const initial = await first.snapshot();
+  await second.apply({ action: "import", revision: initial.revision, emails: "two@example.com", group: "normal" });
+  assert.equal((await first.snapshot()).registeredCount, 1);
+  const revision = (await first.snapshot()).revision;
+  const next = await second.snapshot();
+  await second.apply({ action: "import", revision: next.revision, emails: "three@example.com", group: "normal" });
+  const updated = await first.snapshot();
+  assert.notEqual(updated.revision, revision);
+  assert.equal(updated.registeredCount, 2);
+});
