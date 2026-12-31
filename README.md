@@ -30,7 +30,7 @@ Open `http://127.0.0.1:37991/ui` in your browser. The server listens only on the
 - **Review usage.** View image quotas, successful and failed calls, and health scores based on locally available statistics. These figures are not live checks of account availability.
 - **Review changes.** The local audit log retains up to 200 recent actions. It records the action type and number of affected records without storing email addresses, tags, or notes.
 
-Local sync runs only when you request it. It reads `pool.enc.json` with the matching `master.key` and imports only email addresses and group assignments for new records. It never writes to the source files. If the plugin cannot read or decrypt the source, your existing records remain intact.
+The registry holds up to 1,000 records. You can enter up to 500 addresses at a time. Local sync runs only when you request it. It reads `pool.enc.json` with the matching `master.key` and imports only email addresses and group assignments for new records. It never writes to the source files. Both import methods check every address before saving. If any address is invalid, the entire batch is rejected.
 
 The plugin does not sign in to accounts, refresh quotas remotely, send model requests, switch accounts automatically, or bypass verification.
 
@@ -48,6 +48,12 @@ By default, the plugin stores its data in `.magpie-gptfree` under your home dire
 **Back up both the registry and its matching key.** Without the key, you cannot recover the registry. Restrict access to the data directory and backups. Never put passwords, verification codes, or tokens in tags, notes, the repository, or public backups.
 
 The local API masks email addresses, checks request origins, and limits request body size. The server keeps page session keys in memory only.
+
+### If a file cannot be read
+
+- **Registry (8 MiB) or source pool (32 MiB):** Check the file size and matching key. If the registry cannot be read, the dashboard clears the previous list and disables edits until you refresh successfully. A failed sync leaves the registry unchanged.
+- **Statistics (8 MiB):** The dashboard still shows your records. If only some entries are invalid, it shows the remaining statistics. Repair the file and refresh to update the figures.
+- **Audit log (256 KiB):** If a save succeeds but logging fails, the dashboard warns you. Do not repeat the action. Check directory permissions and archive an oversized log before the next edit.
 
 ## Development and verification
 

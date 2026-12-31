@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -23,6 +23,17 @@ async function register(manager, emails, group = "normal") {
   return manager.apply({ action: "import", revision: before.revision, emails, group });
 }
 
+async function writeSource(path, rows) {
+  const key = randomBytes(32);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const data = Buffer.concat([cipher.update(JSON.stringify(rows)), cipher.final()]);
+  const source = JSON.stringify({ version: 1, iv: iv.toString("base64"), data: data.toString("base64"), tag: cipher.getAuthTag().toString("base64") });
+  await writeFile(join(path, "master.key"), key);
+  await writeFile(join(path, "pool.enc.json"), source);
+  return { key, source };
+}
+
 test("normalizes metadata without changing pause timestamps", () => {
   const paused = normalizeAccountMeta({ note: "  test  ", tags: ["A", "a", "b"], disabled: true, disabledAt: "2026-01-01T00:00:00Z" });
   assert.deepEqual(paused.tags, ["A", "b"]);
@@ -37,16 +48,10 @@ test("explicit sync projects only new email and group and never modifies the sou
   await register(manager, "first@example.com");
   const current = await manager.snapshot();
   await manager.apply({ action: "meta", ids: [current.accounts[0].id], tags: "old", note: "keep", revision: current.revision });
-  const key = randomBytes(32);
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  const data = Buffer.concat([cipher.update(JSON.stringify([
+  const { key, source } = await writeSource(path, [
     { email: "First@example.com", group: "burner" },
     { email: "new@example.com", group: "burner", meta: { note: "private" }, other: "private" },
-  ])), cipher.final()]);
-  const source = JSON.stringify({ version: 1, iv: iv.toString("base64"), data: data.toString("base64"), tag: cipher.getAuthTag().toString("base64") });
-  await writeFile(join(path, "master.key"), key);
-  await writeFile(join(path, "pool.enc.json"), source);
+  ]);
   const sync = async () => manager.apply({ action: "sync", revision: (await manager.snapshot()).revision });
   assert.equal((await manager.snapshot()).registeredCount, 1);
   assert.deepEqual(await sync(), { changed: 1, skipped: 1 });
@@ -61,6 +66,17 @@ test("explicit sync projects only new email and group and never modifies the sou
   await writeFile(join(path, "master.key"), randomBytes(32));
   await assert.rejects(sync(), InputError);
   assert.equal((await manager.snapshot()).registeredCount, 2);
+});
+
+test("sync rejects an invalid batch without partially importing records", async () => {
+  const path = await root();
+  const manager = createManager(path);
+  await register(manager, "first@example.com");
+  const before = await manager.snapshot();
+  await writeSource(path, [{ email: "second@example.com" }, { email: "third@example" }]);
+  await assert.rejects(manager.apply({ action: "sync", revision: before.revision }), InputError);
+  assert.equal((await readVault(path)).revision, before.revision);
+  assert.equal((await manager.audit()).length, 1);
 });
 
 test("parallel writes with the same revision cannot overwrite one another", async () => {
@@ -97,6 +113,21 @@ test("audit file rolls over at 200 entries, newest first", async () => {
   assert.equal(rows[0].details.count, 200);
   assert.equal(rows.at(-1).details.count, 1);
   assert.equal((await readFile(file, "utf8")).trim().split("\n").length, 200);
+});
+
+test("an oversized audit file is preserved and a completed save reports a warning", async () => {
+  const path = await root();
+  const manager = createManager(path);
+  const file = join(path, "account-audit.jsonl");
+  const content = " ".repeat(256 * 1024 + 1);
+  await writeFile(file, content);
+  const result = await register(manager, "first@example.com");
+  assert.match(result.warning, /已保存/);
+  assert.equal((await manager.snapshot()).registeredCount, 1);
+  assert.equal(await readFile(file, "utf8"), content);
+  await rm(file);
+  await register(manager, "second@example.com");
+  assert.equal((await manager.audit()).length, 1);
 });
 
 test("health separates unknown, paused, and measured accounts", () => {
@@ -207,10 +238,83 @@ test("snapshot cache invalidates on external edits and expires time-based health
   const expired = await manager.snapshot();
   assert.notEqual(expired, first);
   assert.ok(expired.accounts[0].health.score > first.accounts[0].health.score);
+  now -= 1001;
+  assert.deepEqual((await manager.snapshot()).accounts[0].health, first.accounts[0].health);
   await writeFile(ledgerPath, JSON.stringify({ version: 1, accounts: { [key]: { imageQuota: 0 } } }));
   const changed = await manager.snapshot();
   assert.equal(changed.accounts[0].quotaStatus, "limited");
   assert.notEqual(changed, expired);
+});
+
+test("readers refresh health if a cooldown ends during a read", async () => {
+  const path = await root();
+  let now = Date.parse("2026-01-01T00:00:00Z");
+  const manager = createManager(path, { now: () => now });
+  const email = "one@example.com";
+  await register(manager, email);
+  const key = "s" + createHash("sha256").update(email).digest("hex").slice(0, 10);
+  const accounts = { [key]: { imageQuota: 3, cooldownUntil: new Date(now + 1000).toISOString() } };
+  await writeFile(join(path, "pool-stats.json"), JSON.stringify({ version: 1, accounts }));
+  const reading = manager.snapshot();
+  now += 1000;
+  const fresh = await reading;
+  assert.equal(fresh.accounts[0].health.score, 100);
+  assert.equal(await manager.snapshot(), fresh);
+});
+
+test("the registry size limit blocks edits until the original file is restored", async () => {
+  const path = await root();
+  const manager = createManager(path);
+  await register(manager, "one@example.com");
+  const before = await manager.snapshot();
+  const file = join(path, "manager.enc.json");
+  const original = await readFile(file);
+  const size = 8 * 1024 * 1024 + 1;
+  await truncate(file, size);
+  await assert.rejects(manager.snapshot(), /大小/);
+  await assert.rejects(manager.apply({ action: "pause", revision: before.revision, ids: [before.accounts[0].id] }), /大小/);
+  assert.equal((await stat(file)).size, size);
+  await writeFile(file, original);
+  assert.deepEqual(await manager.snapshot(), before);
+});
+
+test("partial statistics keep valid rows and recover after repair or removal", async () => {
+  const path = await root();
+  const manager = createManager(path);
+  const emails = ["one@example.com", "two@example.com", "three@example.com"];
+  await register(manager, emails.join("\n"));
+  const file = join(path, "pool-stats.json");
+  const slots = emails.map(email => "s" + createHash("sha256").update(email).digest("hex").slice(0, 10));
+  const accounts = { [slots[0]]: null, [slots[1]]: [], [slots[2]]: { imageQuota: 4, cooldownUntil: 42 } };
+  await writeFile(file, JSON.stringify({ version: 1, accounts }));
+  const partial = await manager.snapshot();
+  assert.match(partial.warning, /部分账号/);
+  assert.deepEqual(partial.accounts.map(row => row.imageQuota), [null, null, 4]);
+  await truncate(file, 8 * 1024 * 1024 + 1);
+  assert.match((await manager.snapshot()).warning, /无法读取/);
+  await rm(file);
+  const missing = await manager.snapshot();
+  assert.equal(missing.warning, undefined);
+  assert.ok(missing.accounts.every(row => row.quotaStatus === "unchecked"));
+  await writeFile(file, JSON.stringify({ version: 1, accounts: { [slots[0]]: { imageQuota: 2 } } }));
+  const repaired = await manager.snapshot();
+  assert.equal(repaired.revision, partial.revision);
+  assert.equal(repaired.warning, undefined);
+  assert.equal(repaired.accounts[0].imageQuota, 2);
+});
+
+test("concurrent readers share a snapshot but cannot reuse it without the matching key", async () => {
+  const path = await root();
+  const manager = createManager(path);
+  await register(manager, "one@example.com");
+  const reads = await Promise.all(Array.from({ length: 8 }, () => manager.snapshot()));
+  assert.ok(reads.every(snapshot => snapshot === reads[0]));
+  const file = join(path, "manager.key");
+  const key = await readFile(file);
+  await rm(file);
+  await assert.rejects(manager.snapshot());
+  await writeFile(file, key);
+  assert.deepEqual(await manager.snapshot(), reads[0]);
 });
 
 test("snapshot cache invalidates after another manager changes the vault", async () => {

@@ -47,7 +47,7 @@ let targets;
 let busy = false;
 let expired = false;
 function indexRow(row) {
-  const value = [row.email, `#${row.slot}`, row.meta.note, ...row.meta.tags].join("\u0000").toLocaleLowerCase();
+  const value = [row.email, `#${row.slot}`, row.meta.note, ...row.meta.tags].join("\u0000").toLowerCase();
   searchIndex.set(row, value);
   return value;
 }
@@ -129,8 +129,6 @@ function render() {
   const query = byId("search").value.trim().toLowerCase();
   const tag = byId("tag").value;
   const group = byId("group").value;
-  let matches = snapshot.accounts.filter(row => (!group || row.group === group) && (!tag || row.meta.tags.includes(tag)) &&
-    (statusFilter === "all" || category(row) === statusFilter) && (!query || (searchIndex.get(row) || indexRow(row)).includes(query)));
   const sorts = {
     recent: (first, second) => Date.parse(second.addedAt) - Date.parse(first.addedAt),
     checked: (first, second) => (Date.parse(second.quotaCheckedAt) || 0) - (Date.parse(first.quotaCheckedAt) || 0),
@@ -138,12 +136,13 @@ function render() {
     quota: (first, second) => (first.imageQuota ?? Infinity) - (second.imageQuota ?? Infinity),
   };
   const order = byId("order").value;
-  const key = [snapshot.revision, query, tag, group, statusFilter, order].join("\u0000");
-  if (sortCache?.key === key) matches = sortCache.rows;
-  else {
-    matches.sort(sorts[order]);
-    sortCache = { key, rows: matches };
+  const key = JSON.stringify([query, tag, group, statusFilter, order]);
+  if (sortCache?.snapshot !== snapshot || sortCache.key !== key) {
+    const rows = snapshot.accounts.filter(row => (!group || row.group === group) && (!tag || row.meta.tags.includes(tag)) &&
+      (statusFilter === "all" || category(row) === statusFilter) && (!query || (searchIndex.get(row) || indexRow(row)).includes(query)));
+    sortCache = { snapshot, key, rows: rows.sort(sorts[order]) };
   }
+  const matches = sortCache.rows;
   const pages = Math.max(1, Math.ceil(matches.length / pageSize));
   page = Math.min(page, pages);
   visible = matches.slice((page - 1) * pageSize, page * pageSize);
@@ -171,10 +170,9 @@ async function load() {
   if (expired) return location.reload();
   byId("refresh").disabled = true;
   byId("sync").disabled = byId("add").disabled = true;
-  byId("list").inert = byId("bulk").inert = true;
+  byId("summary").inert = byId("panel").inert = true;
   try {
     snapshot = await api("accounts");
-    for (const row of snapshot.accounts) indexRow(row);
     const tags = new Set(snapshot.accounts.flatMap(row => row.meta.tags));
     const current = byId("tag").value;
     byId("tag").replaceChildren(new Option("全部标签", ""), ...Array.from(tags).sort().map(tag => new Option(tag, tag)));
@@ -185,11 +183,16 @@ async function load() {
     message("warning", snapshot.warning);
     byId("time").textContent = `本地管理库 · ${date(Date.now())} 刷新`;
     byId("sync").disabled = byId("add").disabled = false;
-    byId("list").inert = byId("bulk").inert = false;
+    byId("summary").inert = byId("panel").inert = false;
   } catch (error) {
+    snapshot = { accounts: [] };
+    byId("tag").replaceChildren(new Option("全部标签", ""));
+    byId("summary").replaceChildren();
+    render();
     message("warning", error.message + " 点击刷新重试。");
     byId("time").textContent = "刷新失败";
     byId("emptyTitle").textContent = "无法读取账号";
+    byId("emptyText").textContent = "请检查本地服务和数据目录后刷新。";
   } finally {
     byId("refresh").disabled = false;
   }
