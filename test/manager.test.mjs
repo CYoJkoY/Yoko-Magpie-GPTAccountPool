@@ -9,6 +9,7 @@ import { appendAccountAudit, readAccountAudit } from "../lib/account-audit.mjs";
 import { mergeAccountMeta, normalizeAccountMeta } from "../lib/account-meta.mjs";
 import { createManager, InputError } from "../lib/manager.mjs";
 import { readVault } from "../lib/pool-vault.mjs";
+import { parseBatch } from "../lib/import-format.mjs";
 
 const roots = [];
 async function root() {
@@ -22,6 +23,65 @@ async function register(manager, emails, group = "normal") {
   const before = await manager.snapshot();
   return manager.apply({ action: "import", revision: before.revision, emails, group });
 }
+
+test("imports TXT, CSV, TSV, JSON and JSONL with metadata and first-wins deduplication", async () => {
+  const manager = createManager(await root());
+  await register(manager, "one@example.org,two@example.org");
+  const csv = '\uFEFF邮箱,分组,标签,备注\r\nthree@example.org,备用组,"alpha,Alpha,乙","A, ""quoted""\r\nline"\r\nONE@example.org,备用组,override,override';
+  assert.equal((await register(manager, csv)).skipped, 1);
+  await register(manager, "note\temail\tgroup\r\nTSV\tfour@example.org\tnormal\r\n");
+  await register(manager, JSON.stringify({ accounts: [{ email: "five@example.org", tags: ["JSON"] }] }), "burner");
+  await register(manager, '{"email":"six@example.org"}\n{"email":"seven@example.org","group":"burner"}');
+  const rows = (await manager.snapshot()).accounts;
+  assert.equal(rows.length, 7);
+  assert.equal(rows[0].group, "normal");
+  assert.equal(rows[0].meta.note, "");
+  assert.equal(rows[2].group, "burner");
+  assert.deepEqual(rows[2].meta.tags, ["alpha", "乙"]);
+  assert.equal(rows[2].meta.note, 'A, "quoted"\nline');
+  assert.equal(rows[3].meta.note, "TSV");
+  assert.equal(rows[4].group, "burner");
+  assert.deepEqual(rows[4].meta.tags, ["JSON"]);
+  assert.equal(rows[6].group, "burner");
+});
+
+test("preview uses source line numbers, counts case-insensitive duplicates and limits batches", () => {
+  const sample = parseBatch('\nemail,note\nfirst@example.org,"A\nB"\nFIRST@example.org,ignored\nbad,value', "normal");
+  assert.equal(sample.format, "CSV");
+  assert.equal(sample.duplicates, 1);
+  assert.deepEqual(sample.counts, { normal: 1, burner: 0 });
+  assert.match(sample.errors[0], /第 6 行/);
+  assert.equal(parseBatch('["a@example.org", "b@example.org"]', "normal").records.length, 2);
+  assert.equal(parseBatch("a@example.org\n".repeat(500), "normal").records.length, 500);
+  assert.throws(() => parseBatch("a@example.org\n".repeat(501), "normal"), /500/);
+  assert.throws(() => parseBatch("测".repeat(90000), "normal"), /256/);
+});
+
+test("spreadsheet imports preserve trailing empty cells and resolve blank groups", () => {
+  const tsv = parseBatch("\uFEFF\nemail\tgroup\ttags\tnote\r\na@example.org\t\tteam\t", "burner");
+  assert.deepEqual(tsv.records, [{ email: "a@example.org", group: "burner", tags: ["team"], note: "" }]);
+  const csv = parseBatch('email;tags;note\na@example.org;first,second;"a;b"');
+  assert.deepEqual(csv.records[0].tags, ["first", "second"]);
+  assert.equal(csv.records[0].note, "a;b");
+  const lines = parseBatch('\n{"email":"ok@example.org"}\nnot-json\n{"email":"two@example.org"}');
+  assert.equal(lines.records.length, 2);
+  assert.match(lines.errors[0], /第 3 行/);
+  assert.throws(() => parseBatch("[]"), /500/);
+  assert.throws(() => parseBatch('{"email":"ok@example.org"}\n'.repeat(501)), /500/);
+});
+
+test("malformed or unsupported fields reject the entire import without changing the vault", async () => {
+  const manager = createManager(await root());
+  const initial = await manager.snapshot();
+  for (const sample of [
+    'email,note\nname@example.org,"unfinished', 'email,邮箱\nfoo@example.org,bar@example.org',
+    'email,password\nname@example.org,unsupported', 'email,group\nname@example.org,other',
+    '["first@example.org",{"email":"second@example.org","disabled":true}]',
+    '{"email":"name@example.org","tags":[false]}', '{"email":"first@example.org"}\ninvalid',
+    'email,group\nname@example.org', JSON.stringify([{ email: "name@example.org", note: "x".repeat(241) }]),
+  ]) await assert.rejects(register(manager, sample), InputError);
+  assert.equal((await manager.snapshot()).revision, initial.revision);
+});
 
 async function writeSource(path, rows) {
   const key = randomBytes(32);

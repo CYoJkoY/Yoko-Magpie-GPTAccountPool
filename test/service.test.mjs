@@ -109,6 +109,16 @@ test("loopback service checks Host, origin, page key and fixed paths", async con
   assert.equal(badHost, 403);
   assert.equal((await fetch(base + "/manager.key")).status, 404);
   assert.equal((await fetch(base + "/api/accounts")).status, 401);
+  assert.equal((await fetch(base + "/api/ping")).status, 401);
+  const ping = await fetch(base + "/api/ping", { headers });
+  assert.equal(ping.status, 204);
+  assert.equal(await ping.text(), "");
+  for (const path of ["/app.js", "/import-format.mjs"]) {
+    const module = await fetch(base + path, { headers: { origin: "null" } });
+    assert.equal(module.status, 200);
+    assert.match(module.headers.get("content-type"), /javascript/);
+    assert.equal(module.headers.get("access-control-allow-origin"), "null");
+  }
   assert.equal((await fetch(base + "/api/accounts", { headers: { ...headers, origin: "https://example.org" } })).status, 403);
   const preflight = await fetch(base + "/api/actions", { method: "OPTIONS", headers: { origin: "null" } });
   assert.equal(preflight.status, 204);

@@ -8,18 +8,19 @@
   <link rel="icon" type="image/png" sizes="512x512" href="icon.png">
   <link rel="icon" type="image/svg+xml" sizes="any" href="icon.svg">
   <link rel="stylesheet" href="style.css">
-  <script src="app.js" defer></script>
+  <link rel="modulepreload" href="import-format.mjs">
+  <script type="module" src="app.js"></script>
 </head>
 <body>
   <main>
     <header>
       <img src="icon.svg" width="44" height="44" alt="">
-      <div class="brand"><h1>GPTFree 账号池</h1><small id="time">正在读取本地记录…</small></div>
+      <div class="brand"><h1>GPTFree 账号池</h1><small id="time">正在读取本地记录…</small><small id="connection" role="status" hidden></small></div>
       <nav aria-label="管理操作">
         <button id="refresh" aria-label="刷新列表" title="刷新列表" data-icon="refresh"></button>
         <button id="audit" data-icon="history">操作记录</button>
         <button id="sync" data-icon="sync">本机同步</button>
-        <button id="add" class="primary" data-icon="plus">登记账号</button>
+        <button id="add" class="primary" data-icon="plus" title="也可以直接拖放文件到页面">批量导入</button>
       </nav>
     </header>
     <div id="notice" role="status" hidden></div>
@@ -59,8 +60,24 @@
   <dialog id="modal" aria-labelledby="title">
     <div id="editor">
       <h2 id="title"></h2><p id="intro"></p>
-      <label id="addresses" hidden>邮箱<textarea id="emails" rows="7" autocomplete="off" spellcheck="false" placeholder="每行一个邮箱，重复项会自动跳过"></textarea></label>
-      <label id="destination" hidden>分组<select id="target"><option value="normal">常用组</option><option value="burner">备用组</option></select></label>
+      <div id="addresses" hidden>
+        <div id="dropzone">
+          <button id="chooseFile" type="button">选择文件</button>
+          <input hidden id="batchFile" type="file" accept=".txt,.csv,.tsv,.json,.jsonl,.ndjson">
+          <div>或拖放到这里<small>TXT · CSV · TSV · JSON · JSONL</small></div>
+        </div>
+        <button id="replaceFile" type="button" hidden>用所选文件替换当前输入</button>
+        <label>粘贴或编辑内容<textarea id="emails" rows="5" autocomplete="off" spellcheck="false" placeholder="每行一个邮箱，或粘贴带表头的表格"></textarea></label>
+        <details id="formats"><summary>查看格式示例</summary><pre>邮箱,分组,标签,备注
+user@example.org,常用组,"设计,测试",样例
+
+{"email":"demo@example.org","group":"burner"}</pre></details>
+        <div id="preview" role="status"></div>
+        <details id="sample" hidden><summary>核对前 5 条不重复的有效记录</summary><div id="sampleRows"></div></details>
+        <div id="issues" hidden></div>
+        <label id="skipRow" hidden><input id="skipInvalid" type="checkbox"> 仅导入有效记录，跳过错误行</label>
+      </div>
+      <label id="destination" hidden><span id="groupLabel">分组</span><select id="target"><option value="normal">常用组</option><option value="burner">备用组</option></select></label>
       <div id="metadata" hidden>
         <label id="tagOperation" hidden>操作<select id="tagMode"><option value="add">追加标签</option><option value="remove">移除指定标签</option></select></label>
         <label>标签<input id="tags" autocomplete="off" placeholder="用逗号分隔，最多 12 个"></label>

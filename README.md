@@ -33,14 +33,41 @@ Open `http://127.0.0.1:37991/ui` in your browser. The server listens only on the
 
 ## Manage account records
 
-- **Add records.** Enter one email address per line or import addresses and groups from a local GPTFree v1 account pool you are authorized to manage.
+- **Add records.** Drop a file onto the dashboard to preview it, or open batch import to paste a list or choose a file. You can also sync addresses and groups from a local GPTFree v1 account pool you are authorized to manage.
 - **Find records.** Search by masked email address, account number, tag, or note. Filter by group, tag, health, quota freshness, and image-availability state. Sort by health score, image quota, last check, last use, or failed image calls.
 - **Organize records.** Edit tags and notes, add or remove tags in bulk without replacing other account details, move records between groups, or pause and resume them in bulk. To remove a record, pause it first and confirm removal.
 - **Review usage.** See remaining image credits, how many records have recent checked quotas, records needing review, and separate text- and image-call success rates. Per-account views distinguish usable, exhausted, blocked, stale, failed, unchecked, and paused states.
 - **Refresh safely.** The optional 30-second background check reads this computer's local files only. It pauses while the page is hidden, a dialog is open, records are selected, or an action is in progress. When nothing has changed, it checks a snapshot identifier rather than downloading the account list again.
 - **Review changes.** The local audit log retains up to 200 recent actions. It records the action type and number of affected records without storing email addresses, tags, or notes. Duplicate email entries skipped during import are counted.
 
-The registry holds up to 1,000 records. You can enter up to 500 addresses at a time. Local sync runs only when you request it. It reads `pool.enc.json` with the matching `master.key` and imports only email addresses and group assignments for new records. It never writes to the source files. Both import methods check every address before saving. If any address is invalid, the entire batch is rejected.
+### Batch import
+
+The dialog detects the format as you type. The preview counts unique valid addresses by group, duplicates within the batch, and errors. Expand the sample to check the first five unique valid entries with masked addresses. The first valid occurrence wins. Existing records are never overwritten. Dropping a new file over a draft requires confirmation before replacement.
+
+- **TXT:** One email per line, or a list separated by commas, tabs, or semicolons.
+- **CSV or TSV:** Include an `email` header. Optional columns are `group`, `tags`, and `note`, in any order. English and Chinese headers are supported. Choose one delimiter per table: comma, semicolon, or tab. Quote fields containing the delimiter or a newline, and double any embedded quotes.
+- **JSON:** Use an array of addresses or records, one record, or an object with a single `accounts` array.
+- **JSONL / NDJSON:** Put one JSON record on each line.
+
+```csv
+email,group,tags,note
+alex@example.org,normal,"work,design","Review on Friday"
+lee@example.org,burner,,
+```
+
+```json
+[{"email":"alex@example.org","tags":["work","design"],"note":"Review on Friday"}]
+```
+
+Blank or omitted groups use the group selected in the dialog. Each record supports up to 12 tags of 24 characters each and a 240-character note. Do not include sign-in data. Only the four fields above are supported.
+
+Use UTF-8. Each batch can contain up to 500 records. Both input and encoded request must fit within 256 KiB. The registry holds up to 1,000 records. Row errors block saving unless you explicitly choose to skip those rows. Structural errors, such as an unclosed CSV quote, must be fixed first. The local service validates the entire submitted batch again before writing it.
+
+### Local sync and connection
+
+Local sync runs only when requested. It reads `pool.enc.json` with the matching `master.key` and imports only email addresses and group assignments for new records. It never writes to the source files.
+
+While the dashboard is visible, it checks the local service after 60 seconds without a successful refresh. This keeps the page session active without reading the registry. Checks pause in the background and resume when the page becomes visible. After a temporary disconnect, checks retry at increasing intervals from 1 to 30 seconds. Writes are never replayed. If a save was interrupted, keep a copy of your draft and check the registry before submitting again. This is separate from optional statistics refresh.
 
 The plugin does not sign in to accounts, refresh quotas remotely, send model requests, switch accounts automatically, or bypass verification.
 
@@ -79,6 +106,8 @@ To include the optional browser test, make `playwright` and its Chromium browser
 `npm run bench` creates temporary datasets of 100 and 1,000 synthetic accounts. It reports median (p50) and 95th-percentile (p95) latency for snapshots, API reads, and bulk updates.
 
 Performance measurements depend on the machine, runtime, and storage. The unchanged-snapshot HTTP check avoids returning an unchanged account list; it is not a speedup for cold starts, changed data, or disk-writing actions. Re-run the benchmark on your own system before comparing performance.
+
+To measure dashboard search and layout, make Playwright and Chromium available to Node, then run `npm run bench:dashboard`. Set `BROWSER_CHANNEL=msedge` to use an installed Edge browser instead. The benchmark uses 1,000 synthetic records and times 180 search inputs through layout, not screen presentation or network requests.
 
 ## License
 

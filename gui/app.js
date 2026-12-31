@@ -1,3 +1,5 @@
+import { maskedEmail, maxBytes, parseBatch } from "./import-format.mjs";
+
 const byId = id => document.getElementById(id);
 const searchIndex = new WeakMap();
 const icons = {
@@ -30,7 +32,7 @@ function message(id, text) {
 }
 const levels = { good: "良好", watch: "关注", risk: "风险", critical: "异常", unknown: "暂无数据", paused: "已暂停" };
 const groups = { normal: "常用组", burner: "备用组" };
-const labels = { import: "登记账号", sync: "本机同步", meta: "编辑标签与备注", tags: "批量标签", group: "调整分组", pause: "暂停管理", resume: "恢复管理", remove: "移除记录", audit: "操作记录" };
+const labels = { import: "批量导入", sync: "本机同步", meta: "编辑标签与备注", tags: "批量标签", group: "调整分组", pause: "暂停管理", resume: "恢复管理", remove: "移除记录", audit: "操作记录" };
 const quotaLabels = { stale: "数据过期", error: "检查异常", blocked: "限流或冷却", unchecked: "未检查", paused: "已暂停" };
 const needsReview = row => row.quotaState === "stale" || row.quotaState === "error";
 const hasQuota = row => row.quotaState === "available" || row.quotaState === "limited";
@@ -43,6 +45,8 @@ const modal = byId("modal");
 const pageKey = document.querySelector('meta[name="page-key"]').content;
 let snapshot = { accounts: [] };
 let sortCache;
+let sorted;
+const recentRows = new Map();
 let visible = [];
 let statusFilter = "all";
 let page = 1;
@@ -63,20 +67,24 @@ function indexRow(row) {
 
 const formatter = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
 const date = value => value ? formatter.format(new Date(value)) : "未检查";
+class ConnectionError extends Error {}
 async function api(path, data) {
   const headers = { "X-GPTFree-Session": pageKey };
   if (data) headers["Content-Type"] = "application/json";
   let response;
   try {
-    response = await fetch(`api/${path}`, { method: data ? "POST" : "GET", headers, credentials: "omit", body: JSON.stringify(data) });
+    response = await fetch(`api/${path}`, { method: data ? "POST" : "GET", headers, credentials: "omit", body: JSON.stringify(data),
+      signal: data ? undefined : AbortSignal.timeout(8000) });
   } catch {
-    throw new Error("无法连接管理服务。若已更新插件或更改端口，请从 Magpie 重新打开管理页。");
+    throw new ConnectionError(data ? "保存结果未知，请先保留草稿并刷新核对，避免重复提交。" : "无法连接管理服务。若已更新插件或更改端口，请从 Magpie 重新打开管理页。");
   }
   if (response.status === 401) {
     expired = true;
     throw new Error(data ? "服务已更新或页面已过期，本次操作未提交。请保留输入内容，关闭对话框后刷新。" : "服务已更新或页面已过期，请刷新管理页。");
   }
+  if (response.status === 503) throw new ConnectionError("管理服务正在更新，请稍后重试。");
   if (response.status === 204) return null;
+  if (path === "ping") throw new Error("管理页版本已变化，请从 Magpie 重新打开。");
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "读取失败，请刷新重试。");
   return result;
@@ -184,18 +192,30 @@ function render() {
   const order = byId("order").value;
   const key = JSON.stringify([query, tag, group, quota, statusFilter, order]);
   if (sortCache?.snapshot !== snapshot || sortCache.key !== key) {
-    const rows = snapshot.accounts.filter(row => (!group || row.group === group) && (!tag || row.meta.tags.includes(tag)) &&
+    if (sorted?.snapshot !== snapshot || sorted.order !== order) {
+      sorted = { snapshot, order, rows: snapshot.accounts.slice().sort(sorts[order]) };
+    }
+    const rows = sorted.rows.filter(row => (!group || row.group === group) && (!tag || row.meta.tags.includes(tag)) &&
       (!quota || (quota === "review" ? needsReview(row) : row.quotaState === quota)) &&
       (statusFilter === "all" || category(row) === statusFilter) && (!query || (searchIndex.get(row) || indexRow(row)).includes(query)));
-    sortCache = { snapshot, key, rows: rows.sort(sorts[order]) };
-    renderMetrics(rows);
+    if (!sortCache || rows.length !== sortCache.rows.length || rows.some((row, index) => row !== sortCache.rows[index])) renderMetrics(rows);
+    sortCache = { snapshot, key, rows };
   }
   const matches = sortCache.rows;
   const pages = Math.max(1, Math.ceil(matches.length / pageSize));
   page = Math.min(page, pages);
-  visible = matches.slice((page - 1) * pageSize, page * pageSize);
+  const nextPage = matches.slice((page - 1) * pageSize, page * pageSize);
+  if (nextPage.length !== visible.length || nextPage.some((row, index) => row !== visible[index])) {
+    visible = nextPage;
+    byId("list").replaceChildren(...visible.map(row => {
+      const node = recentRows.get(row) || renderRow(row);
+      recentRows.delete(row);
+      recentRows.set(row, node);
+      if (recentRows.size > pageSize * 3) recentRows.delete(recentRows.keys().next().value);
+      return node;
+    }));
+  }
   selected.clear();
-  byId("list").replaceChildren(...visible.map(renderRow));
   byId("pages").hidden = byId("head").hidden = !visible.length;
   byId("empty").hidden = !!visible.length;
   const registered = snapshot.accounts.length > 0;
@@ -216,6 +236,7 @@ function clearFilters() {
 }
 function display(next) {
   snapshot = next;
+  recentRows.clear();
   const tags = new Set(snapshot.accounts.flatMap(row => row.meta.tags));
   const current = byId("tag").value;
   byId("tag").replaceChildren(new Option("全部标签", ""), ...Array.from(tags).sort().map(tag => new Option(tag, tag)));
@@ -238,13 +259,11 @@ async function autoRefresh() {
   try {
     const next = await api(`accounts?since=${previous.snapshotId}`);
     if (snapshot !== previous || !canRefresh()) return;
+    connected();
     if (next) display(next);
     else byId("time").textContent = `本地管理库 · ${date(Date.now())} 已检查`;
   } catch (error) {
-    if (snapshot === previous && !loading) {
-      stopAutoRefresh();
-      message("warning", `自动刷新已停止，当前显示上次的数据。${error.message}`);
-    }
+    if (snapshot === previous && !loading) connectionFailure(error);
   } finally {
     polling = false;
   }
@@ -253,14 +272,59 @@ function stopAutoRefresh() {
   clearInterval(interval);
   byId("auto").checked = false;
 }
-async function load() {
+let heartbeat, retryDelay = 1000, checking = false, retryRead = false;
+function scheduleHeartbeat(delay = 60000) {
+  clearTimeout(heartbeat);
+  if (!document.hidden && !expired) heartbeat = setTimeout(keepAlive, delay);
+}
+function connected() {
+  message("connection", "");
+  retryDelay = 1000;
+  scheduleHeartbeat();
+}
+function connectionFailure(error) {
+  if (expired) {
+    if (!modal.open && !busy && !selected.size && !loading && (snapshot.snapshotId || retryRead)) return location.reload();
+    return message("connection", error.message);
+  }
+  if (!(error instanceof ConnectionError)) {
+    stopAutoRefresh();
+    message("warning", error.message);
+    return scheduleHeartbeat();
+  }
+  message("connection", "本地连接中断，正在重试…");
+  scheduleHeartbeat(retryDelay);
+  retryDelay = Math.min(30000, retryDelay * 2);
+}
+async function keepAlive() {
+  if (document.hidden || checking || expired) return;
+  if (polling || loading || busy) return scheduleHeartbeat(2000);
+  checking = true;
+  try {
+    await api("ping");
+    connected();
+    if (retryRead && !modal.open && !loading && !busy) await load();
+  } catch (error) {
+    connectionFailure(error);
+  } finally {
+    checking = false;
+  }
+}
+async function load(checkChanges = false) {
   if (expired) return location.reload();
   loading = true;
   byId("refresh").disabled = true;
   byId("sync").disabled = byId("add").disabled = true;
   byId("summary").inert = byId("panel").inert = true;
   try {
-    display(await api("accounts"));
+    const next = await api(checkChanges && snapshot.snapshotId ? `accounts?since=${snapshot.snapshotId}` : "accounts");
+    if (next) display(next);
+    else {
+      message("warning", snapshot.warning);
+      byId("time").textContent = `本地管理库 · ${date(Date.now())} 已检查`;
+    }
+    retryRead = false;
+    connected();
     byId("sync").disabled = byId("add").disabled = false;
     byId("summary").inert = byId("panel").inert = false;
   } catch (error) {
@@ -268,10 +332,14 @@ async function load() {
     if (expired && snapshot.snapshotId && !modal.open && !busy) return location.reload();
     byId("overview").hidden = true;
     snapshot = { accounts: [] };
+    recentRows.clear();
     byId("tag").replaceChildren(new Option("全部标签", ""));
     byId("summary").replaceChildren();
     render();
     message("warning", error.message + " 点击刷新重试。");
+    retryRead = error instanceof ConnectionError;
+    if (retryRead) connectionFailure(error);
+    else scheduleHeartbeat();
     byId("time").textContent = "刷新失败";
     byId("emptyTitle").textContent = "无法读取账号";
     byId("emptyText").textContent = "请检查本地服务和数据目录后刷新。";
@@ -312,7 +380,137 @@ async function showHistory() {
     history.append(retry);
   }
 }
+let fileRequest = 0;
+let readingFile = false;
+let batch;
+let replacement;
+function showSample() {
+  const list = byId("sampleRows");
+  list.replaceChildren();
+  if (!byId("sample").open || !batch) return;
+  const seen = new Set();
+  for (const record of batch.records) {
+    if (seen.has(record.email)) continue;
+    seen.add(record.email);
+    const line = element("div", `${maskedEmail(record.email)} · ${groups[record.group]}`);
+    if (record.tags.length) line.append(element("small", record.tags.join(" · ")));
+    if (record.note) line.append(element("small", record.note));
+    list.append(line);
+    if (seen.size === 5) break;
+  }
+}
+function canSubmitImport() {
+  return !readingFile && replacement === undefined && !!batch?.records.length && (!batch.errors.length || byId("skipInvalid").checked);
+}
+function updateImportButton() {
+  byId("confirm").disabled = busy || !canSubmitImport();
+}
+function previewImport() {
+  batch = undefined;
+  let issues = [];
+  let summary = "自动识别格式 · UTF-8 · 最多 500 条，256 KiB";
+  const text = byId("emails").value;
+  if (text.trim()) {
+    try {
+      batch = parseBatch(text, byId("target").value);
+      issues = batch.errors;
+      summary = `${batch.format} · 有效 ${batch.records.length - batch.duplicates}（常用 ${batch.counts.normal}，备用 ${batch.counts.burner}）· 批内重复 ${batch.duplicates} · 错误 ${issues.length}`;
+    } catch (error) {
+      summary = "请修改内容后再导入";
+      issues = [error.message];
+    }
+  }
+  byId("preview").textContent = summary;
+  byId("sample").hidden = !batch?.records.length;
+  showSample();
+  message("issues", issues.join("\n"));
+  byId("skipRow").hidden = !batch?.records.length || !issues.length;
+  updateImportButton();
+}
+function editImport() {
+  fileRequest++;
+  readingFile = false;
+  replacement = undefined;
+  byId("replaceFile").hidden = true;
+  byId("skipInvalid").checked = false;
+  message("error", "");
+  previewImport();
+}
+async function readImport(files) {
+  if (!files.length || busy) return;
+  const request = ++fileRequest;
+  const file = files[0];
+  replacement = undefined;
+  byId("replaceFile").hidden = true;
+  readingFile = files.length === 1 && file.size <= maxBytes;
+  if (!readingFile) {
+    previewImport();
+    return message("error", "请选择一个不超过 256 KiB 的文件。");
+  }
+  byId("confirm").disabled = true;
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+    if (request !== fileRequest) return;
+    readingFile = false;
+    message("error", "");
+    if (byId("emails").value.trim()) {
+      replacement = text;
+      byId("replaceFile").hidden = false;
+      previewImport();
+      return;
+    }
+    byId("emails").value = text;
+    editImport();
+  } catch {
+    if (request !== fileRequest) return;
+    readingFile = false;
+    previewImport();
+    message("error", "文件读取失败，请确认文件使用 UTF-8 编码。");
+  }
+}
+byId("emails").oninput = editImport;
+byId("replaceFile").onclick = () => {
+  if (replacement === undefined || busy) return;
+  byId("emails").value = replacement;
+  editImport();
+};
+byId("sample").ontoggle = showSample;
+byId("skipInvalid").onchange = updateImportButton;
+byId("target").onchange = () => { if (action === "import") previewImport(); };
+byId("chooseFile").onclick = () => byId("batchFile").click();
+byId("batchFile").onchange = event => {
+  readImport([...event.target.files]);
+  event.target.value = "";
+};
+const dropzone = byId("dropzone");
+function canImportFile() {
+  return !busy && !expired && !byId("add").disabled && (!modal.open || action === "import");
+}
+document.ondragover = event => {
+  if (!event.dataTransfer.types.includes("Files")) return;
+  event.preventDefault();
+  const allowed = canImportFile();
+  event.dataTransfer.dropEffect = allowed ? "copy" : "none";
+  dropzone.classList.toggle("over", allowed && dropzone.contains(event.target));
+};
+dropzone.ondragleave = () => dropzone.classList.remove("over");
+document.ondrop = event => {
+  if (!event.dataTransfer.types.includes("Files")) return;
+  event.preventDefault();
+  dropzone.classList.remove("over");
+  if (!canImportFile()) return;
+  if (!modal.open) openDialog("import");
+  readImport([...event.dataTransfer.files]);
+};
 function resetEditor() {
+  fileRequest++;
+  readingFile = false;
+  batch = undefined;
+  replacement = undefined;
+  byId("sample").open = false;
+  byId("sampleRows").replaceChildren();
+  byId("replaceFile").hidden = true;
+  byId("skipInvalid").checked = byId("formats").open = byId("confirm").disabled = false;
   for (const field of byId("editor").querySelectorAll("input, textarea")) field.value = "";
   byId("target").selectedIndex = 0;
   byId("tagMode").selectedIndex = 0;
@@ -321,7 +519,7 @@ function openDialog(kind, rows = []) {
   action = kind;
   targets = rows.map(row => row.id);
   const intros = {
-    import: "仅登记本人或获授权管理的邮箱。请勿输入密码、令牌或验证码。",
+    import: "仅登记获授权的邮箱和资料，已有账号不会被覆盖。请勿输入密码、令牌或验证码。",
     sync: "将读取并解密本机 GPTFree v1 号池，仅登记新邮箱和分组，不覆盖已登记内容，也不会写回原号池。确认你有权读取后再继续。",
     meta: `${rows[0]?.email} · #${rows[0]?.slot}`,
     tags: `修改选中的 ${rows.length} 条记录。忽略大小写，不改动其他标签或备注。`,
@@ -335,6 +533,7 @@ function openDialog(kind, rows = []) {
   byId("title").textContent = labels[kind];
   byId("intro").textContent = intros[kind];
   byId("addresses").hidden = kind !== "import";
+  byId("groupLabel").textContent = kind === "import" ? "未指定分组时使用" : "分组";
   byId("destination").hidden = !["group", "import"].includes(kind);
   byId("metadata").hidden = !["meta", "tags"].includes(kind);
   byId("tagOperation").hidden = kind !== "tags";
@@ -351,26 +550,38 @@ function openDialog(kind, rows = []) {
     byId("note").value = rows[0].meta.note;
   }
   if (kind === "audit") showHistory();
+  if (kind === "import") previewImport();
   modal.showModal();
+  if (kind === "import") byId("emails").focus();
 }
 byId("confirm").onclick = async () => {
   if (busy || action === "audit") return;
   const data = { revision: snapshot.revision, action };
   if (targets.length) data.ids = targets;
-  if (action === "import") data.emails = byId("emails").value;
+  if (action === "import") {
+    if (!canSubmitImport()) return;
+    data.emails = batch.errors.length ? JSON.stringify(batch.records) : byId("emails").value;
+  }
   if (["group", "import"].includes(action)) data.group = byId("target").value;
   if (action === "meta") Object.assign(data, { tags: byId("tags").value, note: byId("note").value });
   if (action === "tags") Object.assign(data, { tags: byId("tags").value, mode: byId("tagMode").value });
+  if (action === "import" && new TextEncoder().encode(JSON.stringify(data)).length > maxBytes) {
+    return message("error", "提交内容超过 256 KiB，请分批导入。");
+  }
+  const invalid = action === "import" ? batch.errors.length : 0;
   busy = byId("confirm").disabled = byId("cancel").disabled = true;
+  byId("addresses").inert = byId("destination").inert = true;
   try {
     const result = await api("actions", data);
     modal.close();
     if (action === "import" || action === "sync") clearFilters();
-    message("notice", `${labels[action]}：变更 ${result.changed} 项${result.skipped ? `，跳过重复项 ${result.skipped} 条` : ""}。${result.warning || ""}`);
+    message("notice", `${labels[action]}：变更 ${result.changed} 项${result.skipped ? `，跳过重复项 ${result.skipped} 条` : ""}${invalid ? `，跳过错误 ${invalid} 条` : ""}。${result.warning || ""}`);
     await load();
   } catch (error) {
     message("error", error.message);
+    if (error instanceof ConnectionError) connectionFailure(error);
   } finally {
+    byId("addresses").inert = byId("destination").inert = false;
     busy = byId("confirm").disabled = byId("cancel").disabled = false;
   }
 };
@@ -385,8 +596,16 @@ byId("auto").onchange = () => {
   if (!byId("auto").checked) return stopAutoRefresh();
   interval = setInterval(autoRefresh, 30000);
 };
-document.addEventListener("visibilitychange", autoRefresh);
-byId("refresh").onclick = () => { message("notice", ""); load(); };
+document.addEventListener("visibilitychange", () => {
+  clearTimeout(heartbeat);
+  if (document.hidden) return;
+  if (canRefresh()) {
+    scheduleHeartbeat();
+    autoRefresh();
+  } else keepAlive();
+});
+window.addEventListener("online", keepAlive);
+byId("refresh").onclick = () => { message("notice", ""); load(true); };
 byId("reset").onclick = () => { clearFilters(); render(); };
 byId("prev").onclick = () => { page--; render(); };
 byId("next").onclick = () => { page++; render(); };

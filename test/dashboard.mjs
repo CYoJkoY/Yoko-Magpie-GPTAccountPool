@@ -43,6 +43,7 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   await once(host, "listening");
   browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL });
   const page = await browser.newPage();
+  await page.clock.install();
   page.setDefaultTimeout(6000);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -67,9 +68,16 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
     await frame.locator("#refresh:enabled").waitFor();
   }
   await click("#add");
+  const heartbeat = page.waitForResponse(response => response.url().endsWith("/api/ping"));
+  await page.clock.fastForward(61000);
+  assert.equal((await heartbeat).status(), 204);
   await frame.locator("#emails").fill("synthetic@example.org\nsecond@example.org");
   await save();
   await frame.getByText("sy***@example.org").waitFor();
+  const unchanged = page.waitForResponse(response => response.url().includes("/api/accounts?since="));
+  await click("#refresh");
+  assert.equal((await unchanged).status(), 204);
+  await frame.locator("#refresh:enabled").waitFor();
   assert.equal(await text("#remaining"), "—");
   await click("#auto");
   assert.equal(await poll(), 204);
@@ -139,5 +147,65 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
     await save();
   }
   assert.equal(await frame.locator("#list article").count(), 0);
+  await click("#add");
+  await frame.locator("#batchFile").setInputFiles({
+    name: "accounts.csv", mimeType: "text/csv", buffer: Buffer.from("邮箱,分组,备注\nfile@example.org,备用组,CSV sample\ninvalid,常用组,bad\nFILE@example.org,常用组,duplicate"),
+  });
+  await frame.locator("#preview").filter({ hasText: "批内重复 1" }).waitFor();
+  assert.match(await text("#issues"), /第 3 行/);
+  assert.ok(await frame.locator("#confirm").isDisabled());
+  await click("#sample summary");
+  await frame.locator("#sampleRows > div").waitFor();
+  assert.match(await text("#sampleRows"), /fi\*\*\*@example.org · 备用组/);
+  assert.doesNotMatch(await text("#sampleRows"), /duplicate|bad|file@example/);
+  const draft = await frame.locator("#emails").inputValue();
+  await page.route("**/api/ping", route => route.fulfill({
+    status: 503, headers: { "Access-Control-Allow-Origin": "null" }, body: "",
+  }), { times: 1 });
+  const restored = page.waitForResponse(response => response.url().endsWith("/api/ping") && response.status() === 204);
+  await frame.locator("body").evaluate(() => window.dispatchEvent(new Event("online")));
+  await frame.locator("#connection").filter({ hasText: "重试" }).waitFor();
+  await restored;
+  await frame.locator("#connection").waitFor({ state: "hidden" });
+  assert.equal(await frame.locator("#emails").inputValue(), draft);
+  await click("#skipInvalid");
+  const submitted = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/api/actions"));
+  await save();
+  assert.doesNotMatch((await submitted).postData(), /invalid|bad/);
+  assert.equal(await frame.locator("#list article").count(), 1);
+  assert.match(await text("#list"), /CSV sample/);
+  assert.match(await text("#notice"), /跳过错误 1/);
+  await click("#add");
+  await page.locator("iframe").evaluate(element => { element.width = 320; element.height = 650; });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await frame.locator("#emails").fill("draft@example.org");
+  await frame.locator("#dropzone").evaluate(zone => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['[{"email":"drop@example.org","tags":["drop-test"]}]'], "records.json"));
+    zone.dispatchEvent(new DragEvent("drop", { dataTransfer: transfer, bubbles: true }));
+  });
+  await frame.locator("#replaceFile").waitFor();
+  assert.equal(await frame.locator("#emails").inputValue(), "draft@example.org");
+  assert.ok(await frame.locator("#confirm").isDisabled());
+  await click("#formats summary");
+  assert.ok(await frame.locator("#modal").evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth));
+  await click("#replaceFile");
+  await frame.locator("#preview").filter({ hasText: "JSON" }).waitFor();
+  await save();
+  await frame.locator("#search").fill("drop-test");
+  assert.equal(await frame.locator("#list article").count(), 1);
+  await click("#all");
+  await frame.locator("#search").fill("");
+  assert.equal(await frame.locator("#list article").count(), 2);
+  assert.equal(await frame.locator("#list input:checked").count(), 0);
+  await frame.locator("body").evaluate(body => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["email\tgroup\nspreadsheet@example.org\tburner"], "records.tsv"));
+    body.dispatchEvent(new DragEvent("drop", { dataTransfer: transfer, bubbles: true }));
+  });
+  await frame.locator("#preview").filter({ hasText: "TSV" }).waitFor();
+  assert.match(await text("#preview"), /备用 1/);
+  await click("#cancel");
+  assert.equal(await frame.locator("#list article").count(), 2);
   assert.deepEqual(errors, []);
 });

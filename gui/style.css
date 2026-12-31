@@ -123,6 +123,23 @@ dialog { color: inherit; width: min(470px, 94vw); padding: 24px; overflow: auto;
 dialog::backdrop { background: #0f201d66; }
 dialog label { display: block; margin: 14px 0; }
 dialog :is(input, select, textarea) { display: block; margin-top: 6px; width: 100%; max-width: none; resize: vertical; }
+dialog:has(#addresses:not([hidden])) { width: min(560px, 94vw); }
+#addresses { margin-top: 16px; }
+#dropzone, #skipRow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+#dropzone { justify-content: center; padding: 14px; border: 1px dashed var(--line); border-radius: 12px; background: var(--soft); }
+#dropzone.over { border-color: var(--accent); background: var(--tint); }
+#replaceFile { color: var(--accent); margin-top: 8px; }
+#dropzone small, #connection { display: block; }
+#formats, #issues, #preview, #skipRow, #connection { font-size: 13px; }
+#addresses summary { cursor: pointer; color: var(--accent); }
+#sample { margin-top: 8px; font-size: 13px; }
+#sampleRows > div { padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+#sampleRows small { display: block; white-space: pre-wrap; }
+#formats pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#preview { margin-top: 12px; padding: 10px 12px; background: var(--tint); color: var(--accent); border-radius: 9px; }
+#issues, #connection { color: var(--amber); }
+#issues { max-height: 92px; overflow: auto; white-space: pre-line; margin-top: 8px; }
+#skipRow input { margin: 0; width: 16px; }
 .actions { justify-content: flex-end; margin-top: 22px; }
 #history > div { padding-block: 10px; border-bottom: 1px solid var(--line); }
 #history small { margin: 0; }
