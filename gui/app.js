@@ -70,9 +70,12 @@ async function api(path, data) {
   try {
     response = await fetch(`api/${path}`, { method: data ? "POST" : "GET", headers, credentials: "omit", body: JSON.stringify(data) });
   } catch {
-    throw new Error("本地服务未连接，请检查插件状态并刷新列表。");
+    throw new Error("无法连接管理服务。若已更新插件或更改端口，请从 Magpie 重新打开管理页。");
   }
-  if (response.status === 401) expired = true;
+  if (response.status === 401) {
+    expired = true;
+    throw new Error(data ? "服务已更新或页面已过期，本次操作未提交。请保留输入内容，关闭对话框后刷新。" : "服务已更新或页面已过期，请刷新管理页。");
+  }
   if (response.status === 204) return null;
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "读取失败，请刷新重试。");
@@ -262,6 +265,7 @@ async function load() {
     byId("summary").inert = byId("panel").inert = false;
   } catch (error) {
     stopAutoRefresh();
+    if (expired && snapshot.snapshotId && !modal.open && !busy) return location.reload();
     byId("overview").hidden = true;
     snapshot = { accounts: [] };
     byId("tag").replaceChildren(new Option("全部标签", ""));

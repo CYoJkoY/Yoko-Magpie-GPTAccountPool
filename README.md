@@ -12,7 +12,14 @@ https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool
 
 Open the GPTFree account management page in Magpie to get started. The plugin interface is currently in Chinese.
 
-If the page does not open after an update, wait a few seconds and click **Reconnect**. The service retries the configured port for up to five seconds while the previous instance shuts down. If Magpie still reports a port conflict, stop any standalone copy you started or set the plugin's `port` option to an unused local port, then reload the plugin. Changing the port does not move your records.
+### Updates and port conflicts
+
+**Upgrading from 1.1 or earlier?** Fully quit Magpie, including the tray app, and reopen it once. Older releases cannot respond to a handoff request. Closing the dashboard alone does not stop the old listener.
+
+From 1.2 onward, replacement hosts under the same Magpie process and data directory coordinate through empty files in `.manager-hosts/`. Only the old dashboard listener closes; the shared host can finish other work. Changing ports starts the new listener first. If the new port is busy, the current listener stays available as long as its host is running.
+
+- **Port in use:** Startup retries the assigned port for up to five seconds, then reports the conflict. It does not keep trying in the background or stop other programs. Close any standalone copy you started, or choose a free `port` in the plugin options and reload. Records stay in the same directory.
+- **Page left open during an update:** Refresh the list to reconnect on the same port. After a port change, reopen the page from Magpie. If a save was interrupted, copy your draft before refreshing and check the current record before submitting again. Writes are never replayed automatically.
 
 ## Run locally
 

@@ -41,6 +41,7 @@ account-audit.jsonl
 account-audit.jsonl.*.tmp
 manager.key
 .manager.lock
+.manager-hosts/
 .manager-*.tmp
 pool-stats.json
 *.tgz

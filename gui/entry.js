@@ -8,7 +8,7 @@
     status.textContent = message;
     retry.hidden = false;
   }
-  const timer = setTimeout(() => failed("连接超时，请确认插件已启用。刚更新插件时，请稍后重试。"), 8000);
+  const timer = setTimeout(() => failed("连接超时，请确认插件已启用。若刚从旧版升级，请完全退出并重新打开 Magpie。"), 8000);
   try {
     await magpie.ready;
     let base = magpie.service;
@@ -23,7 +23,10 @@
     const service = new URL(base, location.href);
     if (!["http:", "https:"].includes(service.protocol)) return failed("本地管理服务地址无效。");
     if (!service.pathname.endsWith("/")) service.pathname += "/";
-    if (retry.hidden) location.replace(new URL("ui", service).href);
+    if (retry.hidden) {
+      clearTimeout(timer);
+      location.replace(new URL("gptfree-manager-v2", service).href);
+    }
   } catch {
     failed("无法读取插件配置，请在 Magpie 中重新加载插件后重试。");
   }

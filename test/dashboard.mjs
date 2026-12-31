@@ -12,7 +12,7 @@ import { startGuiServer } from "../lib/gui-service.mjs";
 test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process.env.TEST_DASHBOARD }, async context => {
   const { chromium } = createRequire(import.meta.url)("playwright");
   const root = await mkdtemp(join(tmpdir(), "gptfree-dashboard-"));
-  const service = await startGuiServer({ port: 0, root });
+  let service = await startGuiServer({ port: 0, root });
   const entry = await readFile(new URL("../gui/entry.html", import.meta.url));
   const script = await readFile(new URL("../gui/entry.js", import.meta.url));
   const host = createServer((request, response) => {
@@ -113,6 +113,26 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   assert.doesNotMatch(await text("#history"), /preserved|sample|登记账号/);
   await click("#cancel");
   await click("#auto");
+  await click("#list article:first-child .edit");
+  await frame.locator("#note").fill("unsaved draft");
+  await service.close();
+  service = await startGuiServer({ port: service.port, root });
+  await click("#confirm");
+  await frame.locator("#error").filter({ hasText: /未提交/ }).waitFor();
+  assert.equal(await frame.locator("#note").inputValue(), "unsaved draft");
+  await click("#cancel");
+  const refreshed = page.waitForResponse(response => response.url().endsWith("/api/accounts") && response.ok());
+  await click("#refresh");
+  await refreshed;
+  await frame.locator("#list article").first().waitFor();
+  assert.match(await text("#list"), /preserved/);
+  assert.doesNotMatch(await text("#list"), /unsaved draft/);
+  await service.close();
+  service = await startGuiServer({ port: service.port, root });
+  const reconnected = page.waitForResponse(response => response.url().endsWith("/api/accounts") && response.ok());
+  await click("#refresh");
+  await reconnected;
+  await frame.locator("#list article").first().waitFor();
   for (const action of ["pause", "resume", "pause", "remove"]) {
     await click("#all");
     await click(`#${action}`);

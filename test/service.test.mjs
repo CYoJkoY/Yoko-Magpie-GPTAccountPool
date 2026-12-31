@@ -29,25 +29,29 @@ test("Magpie entry, bridge and named plugin hook agree on configuration", async 
   const { page } = manifest.magpie;
   assert.ok(manifest.keywords.includes("magpie-page"));
   assert.equal(page.service.port, 37991);
+  assert.equal(page.keepAlive, false);
   assert.match(await readFile(new URL(`../${page.file}`, import.meta.url), "utf8"), /_magpie\/bridge.js/);
   assert.deepEqual(Object.keys(plugin), ["GPTFreeManagerPlugin"]);
   await assert.rejects(plugin.GPTFreeManagerPlugin({}, { port: -1 }), /端口/);
 });
 
-test("service reclaims the configured port after the old instance exits", async context => {
+test("service waits for a previous instance, reports a conflict and cancels pending retries", async context => {
   const old = await startGuiServer({ port: 0 });
   const port = old.port;
   context.after(() => old.close());
   await assert.rejects(startGuiServer({ port, retryMs: 20 }), error =>
     error.code === "EADDRINUSE" && error.message.includes(String(port)));
-  const starting = startGuiServer({ port });
+  const controller = new AbortController();
+  await assert.rejects(startGuiServer({ port, signal: controller.signal, onBusy: () => controller.abort() }), { name: "AbortError" });
   const release = setTimeout(() => old.close(), 180);
   context.after(() => clearTimeout(release));
-  const service = await starting;
-  context.after(() => service.close());
-  assert.equal(service.port, port);
-  const page = await fetch(`http://127.0.0.1:${port}/ui`);
+  const starting = await startGuiServer({ port, retryMs: 2000 });
+  assert.equal(starting.port, port);
+  context.after(() => starting.close());
+  const page = await fetch(`http://127.0.0.1:${port}/gptfree-manager-v2`);
   assert.match(await page.text(), /name="page-key" content="[a-f0-9]{64}"/);
+
+  assert.equal(starting.close(), starting.close());
 });
 
 async function bootstrap(magpie) {
@@ -61,7 +65,7 @@ async function bootstrap(magpie) {
       replace: target => { view.target = target; },
       reload: () => { view.reloaded = true; },
     },
-    setTimeout: callback => { view.timeout = callback; }, clearTimeout() {},
+    setTimeout: callback => { view.timeout = callback; return 1; }, clearTimeout() {},
   });
   return { view, done };
 }
@@ -69,13 +73,13 @@ async function bootstrap(magpie) {
 test("entry uses the assigned port or the host service prefix", async () => {
   const desktop = await bootstrap({ options: { get: async () => ({ port: 43100 }) } });
   await desktop.done;
-  assert.equal(desktop.view.target, "http://127.0.0.1:43100/ui");
+  assert.equal(desktop.view.target, "http://127.0.0.1:43100/gptfree-manager-v2");
   const web = await bootstrap({ service: "../proxy/account-manager" });
   await web.done;
-  assert.equal(web.view.target, "https://example.org/proxy/account-manager/ui");
+  assert.equal(web.view.target, "https://example.org/proxy/account-manager/gptfree-manager-v2");
 });
 
-test("entry offers retry on bridge failure, invalid port or stalled startup", async () => {
+test("entry reports bridge failure and invalid configuration without navigating", async () => {
   for (const magpie of [{}, { options: { get: () => ({ port: 65536 }) } }]) {
     const { view, done } = await bootstrap(magpie);
     await done;
