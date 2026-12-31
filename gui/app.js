@@ -1,4 +1,4 @@
-import { maskedEmail, maxBytes, parseBatch } from "./import-format.mjs";
+import { decodeFile, maskedEmail, maxBytes, parseBatch } from "./import-format.mjs";
 
 const byId = id => document.getElementById(id);
 const searchIndex = new WeakMap();
@@ -405,10 +405,31 @@ function canSubmitImport() {
 function updateImportButton() {
   byId("confirm").disabled = busy || !canSubmitImport();
 }
+function selectImportLine(line) {
+  const input = byId("emails");
+  const source = input.value;
+  let start = 0;
+  for (let current = 1; current < line; current++) start = source.indexOf("\n", start) + 1;
+  const end = source.indexOf("\n", start);
+  input.focus();
+  input.setSelectionRange(start, end < 0 ? source.length : end);
+}
+function showIssues(issues) {
+  const list = byId("issues");
+  if (!batch?.errorLines.length) return message("issues", issues.join("\n"));
+  list.hidden = false;
+  list.replaceChildren(...issues.map((text, index) => {
+    const button = element("button", text);
+    button.type = "button";
+    button.title = "定位到原文";
+    button.onclick = () => selectImportLine(batch.errorLines[index]);
+    return button;
+  }));
+}
 function previewImport() {
   batch = undefined;
   let issues = [];
-  let summary = "自动识别格式 · UTF-8 · 最多 500 条，256 KiB";
+  let summary = "自动识别格式 · UTF-8 / UTF-16（带 BOM）· 最多 500 条，256 KiB";
   const text = byId("emails").value;
   if (text.trim()) {
     try {
@@ -423,7 +444,7 @@ function previewImport() {
   byId("preview").textContent = summary;
   byId("sample").hidden = !batch?.records.length;
   showSample();
-  message("issues", issues.join("\n"));
+  showIssues(issues);
   byId("skipRow").hidden = !batch?.records.length || !issues.length;
   updateImportButton();
 }
@@ -449,7 +470,7 @@ async function readImport(files) {
   }
   byId("confirm").disabled = true;
   try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+    const text = decodeFile(await file.arrayBuffer());
     if (request !== fileRequest) return;
     readingFile = false;
     message("error", "");
@@ -465,7 +486,7 @@ async function readImport(files) {
     if (request !== fileRequest) return;
     readingFile = false;
     previewImport();
-    message("error", "文件读取失败，请确认文件使用 UTF-8 编码。");
+    message("error", "文件读取失败，请另存为 UTF-8 或带 BOM 的 UTF-16 文本。");
   }
 }
 byId("emails").oninput = editImport;
@@ -560,7 +581,7 @@ byId("confirm").onclick = async () => {
   if (targets.length) data.ids = targets;
   if (action === "import") {
     if (!canSubmitImport()) return;
-    data.emails = batch.errors.length ? JSON.stringify(batch.records) : byId("emails").value;
+    data.emails = JSON.stringify(batch.records);
   }
   if (["group", "import"].includes(action)) data.group = byId("target").value;
   if (action === "meta") Object.assign(data, { tags: byId("tags").value, note: byId("note").value });

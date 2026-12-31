@@ -9,7 +9,7 @@ import { appendAccountAudit, readAccountAudit } from "../lib/account-audit.mjs";
 import { mergeAccountMeta, normalizeAccountMeta } from "../lib/account-meta.mjs";
 import { createManager, InputError } from "../lib/manager.mjs";
 import { readVault } from "../lib/pool-vault.mjs";
-import { parseBatch } from "../lib/import-format.mjs";
+import { decodeFile, parseBatch } from "../lib/import-format.mjs";
 
 const roots = [];
 async function root() {
@@ -81,6 +81,64 @@ test("malformed or unsupported fields reject the entire import without changing 
     'email,group\nname@example.org', JSON.stringify([{ email: "name@example.org", note: "x".repeat(241) }]),
   ]) await assert.rejects(register(manager, sample), InputError);
   assert.equal((await manager.snapshot()).revision, initial.revision);
+});
+
+test("mixed address lists preserve source lines and never extract part of an invalid line", () => {
+  const source = ["# Team", "", "// Updated", "邮箱：One＠Example．org，two@example.org；three@example.org",
+    "1. <four@example.org> mailto:five@example.org", "• six@example.org、seven@example.org | ONE@example.org",
+    "valid@example.org,unrecognized", "Email Address = eight@example.org", '"nine@example.org"\tten@example.org'].join("\r\n");
+  const result = parseBatch(source, "burner");
+  assert.equal(result.format, "TXT");
+  assert.equal(result.duplicates, 1);
+  assert.equal(result.counts.burner, 10);
+  assert.deepEqual(result.errorLines, [7]);
+  assert.match(result.errors[0], /第 7 行/);
+  assert.doesNotMatch(JSON.stringify(result), /valid@example|unrecognized|Team/);
+  assert.throws(() => parseBatch("# Only comments\n// skip"), /未找到记录/);
+  assert.throws(() => parseBatch("a@example.org，".repeat(501)), /500/);
+});
+
+test("spreadsheet aliases, delimiter hints and Markdown preserve metadata and line numbers", async () => {
+  const manager = createManager(await root());
+  const table = '# Roster\nsep=;\n"E-mail Address";Group Name;Labels;Remarks\nfirst@example.org;burner;"red,blue";"note; text\n# preserved"';
+  assert.equal((await register(manager, table)).changed, 1);
+  const markdown = "| 邮箱 | 分组 |\n|:---|---:|\n| second@example.org | 备用 |";
+  assert.equal(parseBatch(markdown).format, "Markdown");
+  await register(manager, markdown);
+  await register(manager, "備註，電子郵件，分組\n樣例，third@example.org，常用組");
+  const rows = (await manager.snapshot()).accounts;
+  assert.equal(rows[0].meta.note, "note; text\n# preserved");
+  assert.deepEqual(rows[0].meta.tags, ["red", "blue"]);
+  assert.equal(rows[1].group, "burner");
+  assert.equal(rows[2].meta.note, "樣例");
+  assert.deepEqual(parseBatch(markdown + "\n| invalid | 常用 |").errorLines, [4]);
+  assert.throws(() => parseBatch("E-mail,email_address\na@example.org,b@example.org"), /表头/);
+  assert.throws(() => parseBatch("邮箱|未知\na@example.org|unexpected"), /表头/);
+});
+
+test("JSON wrappers accept only a single array and keep the record field allowlist", () => {
+  for (const key of ["accounts", "items", "data", "records", "emails"]) {
+    const values = [{ email_address: "first@example.org", labels: ["green"], notes: "OK" }, "second@example.org"];
+    const { records } = parseBatch(JSON.stringify({ [key]: values }));
+    assert.equal(records.length, 2);
+    assert.equal(records[0].note, "OK");
+    assert.deepEqual(records[0].tags, ["green"]);
+    assert.throws(() => parseBatch(JSON.stringify({ [key]: values, extra: true })), /数组/);
+  }
+  const lines = parseBatch('# list\n{"email":"ok@example.org"}\n// next\n{"email":"skip@example.org","unknown":"private"}');
+  assert.equal(lines.format, "JSONL");
+  assert.deepEqual(lines.errorLines, [4]);
+  assert.doesNotMatch(JSON.stringify(lines), /skip@example|private/);
+});
+
+test("UTF-8 and BOM-marked UTF-16 files decode consistently without silent replacement", () => {
+  const source = "邮箱\t备注\r\na@example.org\t资料";
+  const little = Buffer.from("\uFEFF" + source, "utf16le");
+  for (const bytes of [Buffer.from(source), little, Buffer.from(little).swap16()]) {
+    assert.equal(decodeFile(Uint8Array.from(bytes).buffer), source);
+  }
+  assert.throws(() => decodeFile(Uint8Array.of(255, 254, 65).buffer));
+  assert.throws(() => decodeFile(Uint8Array.of(97, 0, 98).buffer));
 });
 
 async function writeSource(path, rows) {

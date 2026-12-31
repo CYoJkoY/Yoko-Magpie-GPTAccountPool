@@ -153,6 +153,8 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   });
   await frame.locator("#preview").filter({ hasText: "批内重复 1" }).waitFor();
   assert.match(await text("#issues"), /第 3 行/);
+  await click("#issues button");
+  assert.equal(await frame.locator("#emails").evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd)), "invalid,常用组,bad");
   assert.ok(await frame.locator("#confirm").isDisabled());
   await click("#sample summary");
   await frame.locator("#sampleRows > div").waitFor();
@@ -207,5 +209,14 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   assert.match(await text("#preview"), /备用 1/);
   await click("#cancel");
   assert.equal(await frame.locator("#list article").count(), 2);
+  await click("#add");
+  await frame.locator("#batchFile").setInputFiles({
+    name: "roster.txt", mimeType: "text/plain", buffer: Buffer.from("\uFEFF# local only\r\n邮箱：third@example.org，fourth@example.org", "utf16le"),
+  });
+  await frame.locator("#preview").filter({ hasText: "TXT · 有效 2" }).waitFor();
+  const clean = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/api/actions"));
+  await save();
+  assert.doesNotMatch((await clean).postData(), /local only|邮箱/);
+  assert.equal(await frame.locator("#list article").count(), 4);
   assert.deepEqual(errors, []);
 });

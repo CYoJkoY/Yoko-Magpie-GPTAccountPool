@@ -139,6 +139,8 @@ dialog:has(#addresses:not([hidden])) { width: min(560px, 94vw); }
 #preview { margin-top: 12px; padding: 10px 12px; background: var(--tint); color: var(--accent); border-radius: 9px; }
 #issues, #connection { color: var(--amber); }
 #issues { max-height: 92px; overflow: auto; white-space: pre-line; margin-top: 8px; }
+#issues button { width: 100%; min-height: 30px; text-align: left; justify-content: flex-start; padding: 4px; background: transparent; border: 0; color: inherit; }
+#issues button:hover { text-decoration: underline; }
 #skipRow input { margin: 0; width: 16px; }
 .actions { justify-content: flex-end; margin-top: 22px; }
 #history > div { padding-block: 10px; border-bottom: 1px solid var(--line); }
