@@ -49,6 +49,9 @@ test("loopback service checks Host, origin, page key and fixed paths", async con
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get("access-control-allow-origin"), "null");
   for (const path of ["app.js", "style.css", "icon.svg"]) assert.equal((await fetch(`${base}/${path}`)).status, 200);
+  const png = await fetch(`${base}/icon.png`);
+  assert.equal(png.headers.get("content-type"), "image/png");
+  assert.deepEqual(Buffer.from(await png.arrayBuffer()), await readFile(new URL("../icon.png", import.meta.url)));
 });
 
 test("API validates body, persists masked accounts and exposes sanitized audit", async context => {

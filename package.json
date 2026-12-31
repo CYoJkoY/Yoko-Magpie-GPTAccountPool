@@ -5,7 +5,7 @@
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
-  "files": ["index.mjs", "lib", "gui", "icon.svg", "scripts/benchmark.mjs"],
+  "files": ["index.mjs", "lib", "gui", "icon.svg", "icon.png", "scripts/benchmark.mjs"],
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node index.mjs",
