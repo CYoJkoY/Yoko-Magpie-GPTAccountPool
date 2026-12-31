@@ -197,6 +197,72 @@ test("group, metadata, pause, resume, and guarded removal", async () => {
   assert.equal((await manager.audit()).length, 7);
 });
 
+test("quota state expires without assuming recovery or exposing raw errors", async () => {
+  const path = await root();
+  const checked = "2026-01-01T00:00:00Z";
+  let now = Date.parse(checked);
+  const manager = createManager(path, { now: () => now });
+  const stats = [
+    { imageQuota: 4, textSuccessCalls: 7, textFailCalls: 3, textLastUsedAt: checked },
+    { imageQuota: 0, restoreAt: "2026-01-01T00:01:00Z" },
+    { imageQuota: 5, limitedUntil: "2026-01-01T00:02:00Z" },
+    { imageQuota: 6, quotaCheckedAt: null },
+    { imageQuota: 7, quotaError: "private source message" },
+    { imageQuota: 8, quotaDeadAt: checked },
+    { imageQuota: 9, quotaCheckedAt: "2026-01-01T01:00:00Z" },
+    { imageQuota: null },
+    { imageQuota: 2, limitedUntil: "2025-12-31T23:58:00Z" },
+  ];
+  const emails = stats.map((_, index) => `case${index}@example.org`);
+  await register(manager, emails.join("\n"));
+  const accounts = Object.fromEntries(emails.map((email, index) => [
+    "s" + createHash("sha256").update(email).digest("hex").slice(0, 10), { quotaCheckedAt: checked, ...stats[index] },
+  ]));
+  await writeFile(join(path, "pool-stats.json"), JSON.stringify({ version: 1, accounts }));
+  const before = await manager.snapshot();
+  assert.deepEqual(before.accounts.map(row => row.quotaState), ["available", "limited", "blocked", "stale", "error", "error", "stale", "unchecked", "available"]);
+  assert.equal(before.accounts[0].textSuccessCalls, 7);
+  assert.equal(before.accounts[0].textFailCalls, 3);
+  assert.equal(before.accounts[0].textLastUsedAt, new Date(checked).toISOString());
+  assert.equal(before.accounts[2].health.reasons[0].code, "image_limited");
+  assert.equal(before.accounts[3].health.level, "unknown");
+  assert.ok(!JSON.stringify(before).includes("private source message"));
+  now += 60000;
+  assert.equal((await manager.snapshot()).accounts[1].quotaState, "stale");
+  now += 60000;
+  assert.equal((await manager.snapshot()).accounts[2].quotaState, "stale");
+  now = Date.parse(checked) + 3600000;
+  assert.equal((await manager.snapshot()).accounts[6].quotaState, "available");
+  now = Date.parse(checked) + 86400000;
+  assert.equal((await manager.snapshot()).accounts[0].quotaState, "stale");
+});
+
+test("batch tags merge and remove atomically while preserving notes and pause state", async () => {
+  const manager = createManager(await root());
+  await register(manager, "one@example.org\ntwo@example.org\none@example.org");
+  assert.equal((await manager.audit())[0].details.skipped, 1);
+  const ids = (await manager.snapshot()).accounts.map(row => row.id);
+  const apply = async input => manager.apply({ revision: (await manager.snapshot()).revision, ids, ...input });
+  await apply({ action: "pause", ids: [ids[1]] });
+  await apply({ action: "meta", ids: [ids[1]], tags: "Keep", note: "private note" });
+  await apply({ action: "tags", mode: "add", tags: "Alpha,alpha" });
+  const before = await manager.snapshot();
+  assert.deepEqual(before.accounts[1].meta.tags, ["Keep", "Alpha"]);
+  await assert.rejects(apply({ action: "tags", mode: "add", tags: Array.from({ length: 11 }, (_, index) => `new${index}`).join(",") }), /12/);
+  await assert.rejects(apply({ action: "tags", mode: "replace", tags: "Alpha" }), InputError);
+  await assert.rejects(apply({ action: "tags", mode: "remove", tags: " , " }), InputError);
+  assert.equal((await manager.snapshot()).revision, before.revision);
+  await apply({ action: "tags", mode: "remove", tags: "ALPHA" });
+  const after = await manager.snapshot();
+  assert.deepEqual(after.accounts[0].meta.tags, []);
+  assert.deepEqual(after.accounts[1].meta.tags, ["Keep"]);
+  assert.equal(after.accounts[1].meta.note, "private note");
+  assert.equal(after.accounts[1].meta.disabledAt, before.accounts[1].meta.disabledAt);
+  const audit = await manager.audit();
+  assert.equal(audit[0].action, "tags");
+  assert.doesNotMatch(JSON.stringify(audit), /alpha|private note/i);
+});
+
 test("rejects stale revisions and oversized metadata", async () => {
   const manager = createManager(await root());
   await register(manager, "one@example.com");
@@ -230,7 +296,8 @@ test("snapshot cache invalidates on external edits and expires time-based health
   await register(manager, "one@example.com");
   const ledgerPath = join(path, "pool-stats.json");
   const key = "s" + createHash("sha256").update("one@example.com").digest("hex").slice(0, 10);
-  await writeFile(ledgerPath, JSON.stringify({ version: 1, accounts: { [key]: { imageQuota: 3, cooldownUntil: "2026-01-01T00:00:01Z" } } }));
+  const stats = { imageQuota: 3, quotaCheckedAt: new Date(now).toISOString(), cooldownUntil: "2026-01-01T00:00:01Z" };
+  await writeFile(ledgerPath, JSON.stringify({ version: 1, accounts: { [key]: stats } }));
   const first = await manager.snapshot();
   assert.equal((await manager.snapshot()), first);
   assert.throws(() => { first.accounts[0].meta.tags.push("mutated"); }, TypeError);
@@ -253,7 +320,7 @@ test("readers refresh health if a cooldown ends during a read", async () => {
   const email = "one@example.com";
   await register(manager, email);
   const key = "s" + createHash("sha256").update(email).digest("hex").slice(0, 10);
-  const accounts = { [key]: { imageQuota: 3, cooldownUntil: new Date(now + 1000).toISOString() } };
+  const accounts = { [key]: { imageQuota: 3, quotaCheckedAt: new Date(now).toISOString(), cooldownUntil: new Date(now + 1000).toISOString() } };
   await writeFile(join(path, "pool-stats.json"), JSON.stringify({ version: 1, accounts }));
   const reading = manager.snapshot();
   now += 1000;

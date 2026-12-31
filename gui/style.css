@@ -79,6 +79,15 @@ button.destructive, button.destructive:enabled:hover { background: #a13936; }
 #summary .attention span::before { background: #cd8d36; }
 #summary .paused span::before { border-radius: 0; background: transparent; width: 3px; border-inline: 2px solid var(--sub); }
 .panel, dialog { background: var(--paper); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; box-shadow: 0 3px 14px #12352a05; }
+.overview { padding: 16px 18px; border-bottom: 1px solid var(--line); }
+.overviewTitle, .overviewTitle label { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.overviewTitle { justify-content: space-between; }
+.overviewTitle label { font-size: 12px; color: var(--sub); cursor: pointer; }
+.metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 14px; gap: 12px; font-size: 13px; color: var(--sub); overflow-wrap: anywhere; }
+.metrics strong { display: block; font-size: 21px; color: var(--text); font-weight: 620; }
+.metrics > div + div { border-left: 1px solid var(--line); padding-left: 18px; }
+#remaining { color: var(--accent); }
+#reviewCount.flag, .quota .flag { color: var(--amber); }
 .tools { padding: 16px 18px; }
 .search { flex: 1 1 230px; background: var(--soft); padding-inline: 11px; border-radius: 9px; color: var(--sub); }
 .search input { padding-inline: 0; color: var(--text); background: transparent; border: none; outline: none; width: 100%; }
@@ -118,7 +127,7 @@ dialog :is(input, select, textarea) { display: block; margin-top: 6px; width: 10
 #history > div { padding-block: 10px; border-bottom: 1px solid var(--line); }
 #history small { margin: 0; }
 @media (max-width: 840px) {
-  .tools { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); }
+  .tools { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); }
   .search { grid-column: 1/-1; }
   select { max-width: none; padding-inline: 6px; }
   #summary button { padding: 12px; }
@@ -148,7 +157,11 @@ dialog :is(input, select, textarea) { display: block; margin-top: 6px; width: 10
   #summary span { font-size: 12px; }
   #summary span::before, nav button:not(#refresh) svg { display: none; }
   .tools, .columns, #bulk { padding: 12px 10px; }
-  .tools { gap: 6px; }
+  .tools { gap: 6px; grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .overview { padding: 12px 10px; }
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .metrics > div:nth-child(odd) { border-left: none; padding-left: 0; }
+  .metrics > div:nth-child(even) { padding-left: 12px; }
   select { font-size: 13px; }
   #picked { width: 100%; }
   #bulk { gap: 5px; }

@@ -26,15 +26,25 @@
     <div id="warning" role="alert" hidden></div>
     <section id="summary" aria-label="按健康状态筛选"></section>
     <section class="panel" id="panel" aria-label="管理列表">
+      <div class="overview" id="overview" hidden>
+        <div class="overviewTitle"><strong>筛选结果 · 本机统计</strong><label><input type="checkbox" id="auto"> 每 30 秒刷新</label></div>
+        <div class="metrics">
+          <div>剩余图片额度<strong id="remaining"></strong><small id="coverage"></small></div>
+          <div>待复核<strong id="reviewCount"></strong><small>检查失败或数据过期</small></div>
+          <div>图片成功率<strong id="imageRate"></strong><small id="imageCounts"></small></div>
+          <div>文本成功率<strong id="textRate"></strong><small id="textCounts"></small></div>
+        </div>
+      </div>
       <div class="tools">
         <label class="search" data-icon="search"><input type="search" id="search" placeholder="搜索邮箱、编号、标签或备注" aria-label="搜索已显示的账号信息"></label>
         <select id="group" aria-label="筛选分组"><option value="">全部分组</option><option value="normal">常用组</option><option value="burner">备用组</option></select>
         <select id="tag" aria-label="筛选标签"><option value="">全部标签</option></select>
-        <select id="order" aria-label="排序方式"><option value="recent">最新登记</option><option value="health">健康度升序</option><option value="quota">额度升序</option><option value="checked">最近检查</option></select>
+        <select id="quotaFilter" aria-label="筛选图片额度"><option value="">全部额度</option><option value="available">有余额</option><option value="limited">已用尽</option><option value="blocked">限流或冷却</option><option value="review">待复核</option><option value="error">检查异常</option><option value="stale">数据过期</option><option value="unchecked">未检查</option></select>
+        <select id="order" aria-label="排序方式"><option value="recent">最新登记</option><option value="health">健康度升序</option><option value="quota">额度升序</option><option value="checked">最近检查</option><option value="used">最近使用</option><option value="failures">图片失败最多</option></select>
       </div>
       <div id="bulk" hidden>
         <strong id="picked"></strong>
-        <button id="move">调整分组</button><button id="pause">暂停</button><button id="resume">恢复</button><button id="remove" class="danger">移除</button><button id="clear">取消选择</button>
+        <button id="batchTags">批量标签</button><button id="move">调整分组</button><button id="pause">暂停</button><button id="resume">恢复</button><button id="remove" class="danger">移除</button><button id="clear">取消选择</button>
       </div>
       <div class="columns" id="head" hidden>
         <input type="checkbox" id="all" aria-label="全选当前页">
@@ -44,7 +54,7 @@
       <div id="empty"><h2 id="emptyTitle">正在读取…</h2><p id="emptyText"></p><button id="reset" hidden>清空筛选</button></div>
       <footer hidden id="pages"><span id="total"></span><button id="prev" aria-label="上一页" data-icon="left"></button><span id="page"></span><button id="next" aria-label="下一页" data-icon="right"></button></footer>
     </section>
-    <p class="footnote" data-icon="shield">独立管理库 · 分组、暂停和移除只影响此列表，不改变原号池调度。额度来自本机统计，并非实时查询。</p>
+    <p class="footnote" data-icon="shield">分组、暂停和移除仅影响本列表。余额仅统计近 24 小时内有效的本机记录，不含暂停、限流及冷却账号。成功率按本机累计调用计算，并非实时查询。</p>
   </main>
   <dialog id="modal" aria-labelledby="title">
     <div id="editor">
@@ -52,9 +62,11 @@
       <label id="addresses" hidden>邮箱<textarea id="emails" rows="7" autocomplete="off" spellcheck="false" placeholder="每行一个邮箱，重复项会自动跳过"></textarea></label>
       <label id="destination" hidden>分组<select id="target"><option value="normal">常用组</option><option value="burner">备用组</option></select></label>
       <div id="metadata" hidden>
+        <label id="tagOperation" hidden>操作<select id="tagMode"><option value="add">追加标签</option><option value="remove">移除指定标签</option></select></label>
         <label>标签<input id="tags" autocomplete="off" placeholder="用逗号分隔，最多 12 个"></label>
-        <label>备注<textarea rows="4" maxlength="240" autocomplete="off" id="note" placeholder="最多 240 字，勿填写敏感信息"></textarea></label>
+        <label id="noteField">备注<textarea rows="4" maxlength="240" autocomplete="off" id="note" placeholder="最多 240 字，勿填写敏感信息"></textarea></label>
       </div>
+      <label id="historyFilter" hidden>操作类型<select id="historyType"><option value="">全部操作</option></select></label>
       <div id="history" hidden></div>
       <p role="alert" id="error" hidden></p>
       <div class="actions"><button type="button" id="cancel">取消</button><button type="button" class="primary" id="confirm">确定</button></div>

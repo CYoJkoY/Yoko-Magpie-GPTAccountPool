@@ -30,7 +30,11 @@ function message(id, text) {
 }
 const levels = { good: "良好", watch: "关注", risk: "风险", critical: "异常", unknown: "暂无数据", paused: "已暂停" };
 const groups = { normal: "常用组", burner: "备用组" };
-const labels = { import: "登记账号", sync: "本机同步", meta: "编辑标签与备注", group: "调整分组", pause: "暂停管理", resume: "恢复管理", remove: "移除记录", audit: "操作记录" };
+const labels = { import: "登记账号", sync: "本机同步", meta: "编辑标签与备注", tags: "批量标签", group: "调整分组", pause: "暂停管理", resume: "恢复管理", remove: "移除记录", audit: "操作记录" };
+const quotaLabels = { stale: "数据过期", error: "检查异常", blocked: "限流或冷却", unchecked: "未检查", paused: "已暂停" };
+const needsReview = row => row.quotaState === "stale" || row.quotaState === "error";
+const hasQuota = row => row.quotaState === "available" || row.quotaState === "limited";
+const lastUse = row => Math.max(Date.parse(row.lastUsedAt) || 0, Date.parse(row.textLastUsedAt) || 0);
 const categories = { all: "全部账号", good: "良好", attention: "需关注", unknown: "暂无数据", paused: "已暂停" };
 const category = row => Object.hasOwn(categories, row.health.level) ? row.health.level : "attention";
 const pageSize = 25;
@@ -46,15 +50,19 @@ let action;
 let targets;
 let busy = false;
 let expired = false;
+let loading = false;
+let polling = false;
+let interval;
+let historyRows = [];
+let historyRequest = 0;
 function indexRow(row) {
   const value = [row.email, `#${row.slot}`, row.meta.note, ...row.meta.tags].join("\u0000").toLowerCase();
   searchIndex.set(row, value);
   return value;
 }
 
-function date(value) {
-  return value ? new Date(value).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) : "未检查";
-}
+const formatter = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+const date = value => value ? formatter.format(new Date(value)) : "未检查";
 async function api(path, data) {
   const headers = { "X-GPTFree-Session": pageKey };
   if (data) headers["Content-Type"] = "application/json";
@@ -65,9 +73,34 @@ async function api(path, data) {
     throw new Error("本地服务未连接，请检查插件状态并刷新列表。");
   }
   if (response.status === 401) expired = true;
+  if (response.status === 204) return null;
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "读取失败，请刷新重试。");
   return result;
+}
+function renderMetrics(rows) {
+  let remaining = 0, measured = 0, review = 0;
+  let imageSuccess = 0, imageFailure = 0, textSuccess = 0, textFailure = 0;
+  for (const row of rows) {
+    if (hasQuota(row)) {
+      remaining += row.imageQuota;
+      measured++;
+    }
+    if (needsReview(row)) review++;
+    imageSuccess += row.successCalls;
+    imageFailure += row.failCalls;
+    textSuccess += row.textSuccessCalls;
+    textFailure += row.textFailCalls;
+  }
+  byId("remaining").textContent = measured ? `${remaining} 次` : "—";
+  byId("coverage").textContent = `有效记录 ${measured} / ${rows.length}`;
+  byId("reviewCount").textContent = `${review} 个`;
+  byId("reviewCount").classList.toggle("flag", review > 0);
+  for (const [kind, success, failure] of [["image", imageSuccess, imageFailure], ["text", textSuccess, textFailure]]) {
+    const total = success + failure;
+    byId(`${kind}Rate`).textContent = total ? `${(100 * success / total).toFixed(1)}%` : "—";
+    byId(`${kind}Counts`).textContent = total ? `${success} 成功 · ${failure} 失败` : "暂无调用记录";
+  }
 }
 function renderSummary() {
   const counts = { all: snapshot.accounts.length };
@@ -111,8 +144,15 @@ function renderRow(row) {
   health.append(element("span", `${levels[level]}${score === null ? "" : ` · ${score}`}`, `badge ${level}`));
   if (reasons.length) health.append(element("small", reasons.map(item => item.label).join("、")));
   const quota = element("div", "", "quota");
-  quota.append(element("strong", row.imageQuota === null ? "—" : `${row.imageQuota} 次`), element("small", date(row.quotaCheckedAt)));
-  const calls = element("div", `${row.successCalls} / ${row.failCalls}`, "calls");
+  const value = hasQuota(row) ? `${row.imageQuota} 次` : quotaLabels[row.quotaState];
+  quota.append(element("strong", value, needsReview(row) ? "flag" : ""));
+  if (row.quotaCheckedAt) quota.append(element("small", date(row.quotaCheckedAt)));
+  if (row.quotaState === "blocked") {
+    quota.append(element("small", `受限至 ${date(Math.max(Date.parse(row.limitedUntil) || 0, Date.parse(row.cooldownUntil) || 0))}`));
+  } else if (row.quotaState === "limited" && row.restoreAt) quota.append(element("small", `预计恢复 ${date(row.restoreAt)}`));
+  const calls = element("div", `图片 ${row.successCalls} / ${row.failCalls}`, "calls");
+  if (row.textSuccessCalls || row.textFailCalls) calls.append(element("small", `文本 ${row.textSuccessCalls} / ${row.textFailCalls}`));
+  if (lastUse(row)) calls.append(element("small", `最近 ${date(lastUse(row))}`));
   const meta = element("div", "", "meta");
   for (const tag of row.meta.tags) meta.append(element("span", tag, "tag"));
   if (row.meta.note) meta.append(element("small", row.meta.note));
@@ -129,18 +169,23 @@ function render() {
   const query = byId("search").value.trim().toLowerCase();
   const tag = byId("tag").value;
   const group = byId("group").value;
+  const quota = byId("quotaFilter").value;
   const sorts = {
     recent: (first, second) => Date.parse(second.addedAt) - Date.parse(first.addedAt),
     checked: (first, second) => (Date.parse(second.quotaCheckedAt) || 0) - (Date.parse(first.quotaCheckedAt) || 0),
     health: (first, second) => (first.health.score ?? Infinity) - (second.health.score ?? Infinity),
-    quota: (first, second) => (first.imageQuota ?? Infinity) - (second.imageQuota ?? Infinity),
+    quota: (first, second) => (hasQuota(first) ? first.imageQuota : Infinity) - (hasQuota(second) ? second.imageQuota : Infinity),
+    used: (first, second) => lastUse(second) - lastUse(first),
+    failures: (first, second) => second.failCalls - first.failCalls,
   };
   const order = byId("order").value;
-  const key = JSON.stringify([query, tag, group, statusFilter, order]);
+  const key = JSON.stringify([query, tag, group, quota, statusFilter, order]);
   if (sortCache?.snapshot !== snapshot || sortCache.key !== key) {
     const rows = snapshot.accounts.filter(row => (!group || row.group === group) && (!tag || row.meta.tags.includes(tag)) &&
+      (!quota || (quota === "review" ? needsReview(row) : row.quotaState === quota)) &&
       (statusFilter === "all" || category(row) === statusFilter) && (!query || (searchIndex.get(row) || indexRow(row)).includes(query)));
     sortCache = { snapshot, key, rows: rows.sort(sorts[order]) };
+    renderMetrics(rows);
   }
   const matches = sortCache.rows;
   const pages = Math.max(1, Math.ceil(matches.length / pageSize));
@@ -163,28 +208,61 @@ function render() {
 function resetPage() { page = 1; render(); }
 function clearFilters() {
   statusFilter = "all";
-  byId("search").value = byId("tag").value = byId("group").value = "";
+  byId("search").value = byId("tag").value = byId("group").value = byId("quotaFilter").value = "";
   page = 1;
+}
+function display(next) {
+  snapshot = next;
+  const tags = new Set(snapshot.accounts.flatMap(row => row.meta.tags));
+  const current = byId("tag").value;
+  byId("tag").replaceChildren(new Option("全部标签", ""), ...Array.from(tags).sort().map(tag => new Option(tag, tag)));
+  if (tags.has(current)) byId("tag").value = current;
+  byId("overview").hidden = !snapshot.accounts.length && !byId("auto").checked;
+  byId("summary").replaceChildren();
+  renderSummary();
+  render();
+  message("warning", snapshot.warning);
+  byId("time").textContent = `本地管理库 · ${date(Date.now())} 刷新`;
+}
+function canRefresh() {
+  return byId("auto").checked && !document.hidden && !modal.open && !selected.size && !loading && !busy && !expired &&
+    snapshot.snapshotId && !byId("list").contains(document.activeElement);
+}
+async function autoRefresh() {
+  if (polling || !canRefresh()) return;
+  const previous = snapshot;
+  polling = true;
+  try {
+    const next = await api(`accounts?since=${previous.snapshotId}`);
+    if (snapshot !== previous || !canRefresh()) return;
+    if (next) display(next);
+    else byId("time").textContent = `本地管理库 · ${date(Date.now())} 已检查`;
+  } catch (error) {
+    if (snapshot === previous && !loading) {
+      stopAutoRefresh();
+      message("warning", `自动刷新已停止，当前显示上次的数据。${error.message}`);
+    }
+  } finally {
+    polling = false;
+  }
+}
+function stopAutoRefresh() {
+  clearInterval(interval);
+  byId("auto").checked = false;
 }
 async function load() {
   if (expired) return location.reload();
+  loading = true;
   byId("refresh").disabled = true;
   byId("sync").disabled = byId("add").disabled = true;
   byId("summary").inert = byId("panel").inert = true;
   try {
-    snapshot = await api("accounts");
-    const tags = new Set(snapshot.accounts.flatMap(row => row.meta.tags));
-    const current = byId("tag").value;
-    byId("tag").replaceChildren(new Option("全部标签", ""), ...Array.from(tags).sort().map(tag => new Option(tag, tag)));
-    if (tags.has(current)) byId("tag").value = current;
-    byId("summary").replaceChildren();
-    renderSummary();
-    render();
-    message("warning", snapshot.warning);
-    byId("time").textContent = `本地管理库 · ${date(Date.now())} 刷新`;
+    display(await api("accounts"));
     byId("sync").disabled = byId("add").disabled = false;
     byId("summary").inert = byId("panel").inert = false;
   } catch (error) {
+    stopAutoRefresh();
+    byId("overview").hidden = true;
     snapshot = { accounts: [] };
     byId("tag").replaceChildren(new Option("全部标签", ""));
     byId("summary").replaceChildren();
@@ -194,21 +272,35 @@ async function load() {
     byId("emptyTitle").textContent = "无法读取账号";
     byId("emptyText").textContent = "请检查本地服务和数据目录后刷新。";
   } finally {
+    loading = false;
     byId("refresh").disabled = false;
   }
 }
+function filterHistory() {
+  const type = byId("historyType").value;
+  const rows = historyRows.filter(row => !type || row.action === type);
+  const history = byId("history");
+  history.textContent = rows.length ? "" : "暂无操作记录";
+  for (const item of rows) {
+    const line = element("div");
+    const skipped = item.details.skipped ? ` · 跳过 ${item.details.skipped}` : "";
+    line.append(element("small", date(item.at)), element("span", labels[item.action]), element("strong", `${item.details.count ?? 0} 项${skipped}`));
+    history.append(line);
+  }
+}
 async function showHistory() {
+  const request = ++historyRequest;
   const history = byId("history");
   history.textContent = "读取中…";
   try {
     const rows = await api("audit");
-    history.textContent = rows.length ? "" : "暂无操作记录";
-    for (const item of rows) {
-      const line = element("div");
-      line.append(element("small", date(item.at)), element("span", labels[item.action]), element("strong", `${item.details.count ?? 0} 项`));
-      history.append(line);
-    }
+    if (request !== historyRequest || action !== "audit" || !modal.open) return;
+    historyRows = rows;
+    byId("historyType").replaceChildren(new Option("全部操作", ""), ...Array.from(new Set(historyRows.map(row => row.action)), kind => new Option(labels[kind], kind)));
+    byId("historyFilter").hidden = !historyRows.length;
+    filterHistory();
   } catch (error) {
+    if (request !== historyRequest || action !== "audit" || !modal.open) return;
     history.textContent = error.message;
     const retry = element("button", "重试");
     retry.type = "button";
@@ -219,6 +311,7 @@ async function showHistory() {
 function resetEditor() {
   for (const field of byId("editor").querySelectorAll("input, textarea")) field.value = "";
   byId("target").selectedIndex = 0;
+  byId("tagMode").selectedIndex = 0;
 }
 function openDialog(kind, rows = []) {
   action = kind;
@@ -227,6 +320,7 @@ function openDialog(kind, rows = []) {
     import: "仅登记本人或获授权管理的邮箱。请勿输入密码、令牌或验证码。",
     sync: "将读取并解密本机 GPTFree v1 号池，仅登记新邮箱和分组，不覆盖已登记内容，也不会写回原号池。确认你有权读取后再继续。",
     meta: `${rows[0]?.email} · #${rows[0]?.slot}`,
+    tags: `修改选中的 ${rows.length} 条记录。忽略大小写，不改动其他标签或备注。`,
     group: `将选中的 ${rows.length} 条记录移入指定分组。仅影响管理库。`,
     pause: `暂停管理 ${rows.length} 条记录，不会停止原号池调用。`,
     resume: `恢复管理 ${rows.length} 条记录，不会改变原号池状态。`,
@@ -238,7 +332,10 @@ function openDialog(kind, rows = []) {
   byId("intro").textContent = intros[kind];
   byId("addresses").hidden = kind !== "import";
   byId("destination").hidden = !["group", "import"].includes(kind);
-  byId("metadata").hidden = kind !== "meta";
+  byId("metadata").hidden = !["meta", "tags"].includes(kind);
+  byId("tagOperation").hidden = kind !== "tags";
+  byId("noteField").hidden = kind !== "meta";
+  byId("historyFilter").hidden = true;
   byId("history").hidden = kind !== "audit";
   byId("confirm").hidden = kind === "audit";
   byId("confirm").className = kind === "remove" ? "destructive" : "primary";
@@ -259,6 +356,7 @@ byId("confirm").onclick = async () => {
   if (action === "import") data.emails = byId("emails").value;
   if (["group", "import"].includes(action)) data.group = byId("target").value;
   if (action === "meta") Object.assign(data, { tags: byId("tags").value, note: byId("note").value });
+  if (action === "tags") Object.assign(data, { tags: byId("tags").value, mode: byId("tagMode").value });
   busy = byId("confirm").disabled = byId("cancel").disabled = true;
   try {
     const result = await api("actions", data);
@@ -278,6 +376,12 @@ byId("tags").onkeydown = event => {
   if (event.key === "Enter" && !event.isComposing && !event.repeat) byId("confirm").click();
 };
 byId("cancel").onclick = () => modal.close();
+byId("historyType").onchange = filterHistory;
+byId("auto").onchange = () => {
+  if (!byId("auto").checked) return stopAutoRefresh();
+  interval = setInterval(autoRefresh, 30000);
+};
+document.addEventListener("visibilitychange", autoRefresh);
 byId("refresh").onclick = () => { message("notice", ""); load(); };
 byId("reset").onclick = () => { clearFilters(); render(); };
 byId("prev").onclick = () => { page--; render(); };
@@ -289,9 +393,9 @@ byId("all").onchange = () => {
 };
 byId("clear").onclick = () => { selected.clear(); updateSelection(); };
 byId("search").oninput = resetPage;
-for (const name of ["order", "group", "tag"]) byId(name).onchange = resetPage;
+for (const name of ["order", "group", "tag", "quotaFilter"]) byId(name).onchange = resetPage;
 for (const [name, kind] of Object.entries({ add: "import", sync: "sync", audit: "audit" })) byId(name).onclick = () => openDialog(kind);
-for (const [name, kind] of Object.entries({ move: "group", pause: "pause", resume: "resume", remove: "remove" })) {
+for (const [name, kind] of Object.entries({ batchTags: "tags", move: "group", pause: "pause", resume: "resume", remove: "remove" })) {
   byId(name).onclick = () => openDialog(kind, visible.filter(row => selected.has(row.id) && (kind === "pause" ? !row.meta.disabled : kind === "resume" ? row.meta.disabled : true)));
 }
 load();

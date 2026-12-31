@@ -117,6 +117,12 @@ test("loopback service checks Host, origin, page key and fixed paths", async con
 
 test("API validates body, persists masked accounts and exposes sanitized audit", async context => {
   const { base, headers } = await fixture(context);
+  const empty = await (await fetch(base + "/api/accounts", { headers })).json();
+  const check = base + "/api/accounts?since=" + empty.snapshotId;
+  assert.equal((await fetch(check)).status, 401);
+  const same = await fetch(check, { headers });
+  assert.equal(same.status, 204);
+  assert.equal(await same.text(), "");
   const post = (body, custom = {}) => fetch(base + "/api/actions", { method: "POST", headers: { ...headers, ...custom }, body });
   assert.equal((await post("{" )).status, 400);
   assert.equal((await post("{}", { "content-type": "text/plain" })).status, 415);
@@ -124,7 +130,9 @@ test("API validates body, persists masked accounts and exposes sanitized audit",
   const body = JSON.stringify({ action: "import", revision: "", emails: "someone@example.org", group: "normal" });
   assert.equal((await post(body)).status, 200);
   assert.equal((await post(body)).status, 409);
-  const result = await (await fetch(base + "/api/accounts", { headers })).json();
+  const result = await (await fetch(check, { headers })).json();
+  assert.notEqual(result.snapshotId, empty.snapshotId);
+  assert.deepEqual(await (await fetch(base + "/api/accounts", { headers })).json(), result);
   assert.equal(result.accounts[0].email, "so***@example.org");
   const audit = await (await fetch(base + "/api/audit", { headers })).json();
   assert.deepEqual(audit[0].details, { count: 1 });

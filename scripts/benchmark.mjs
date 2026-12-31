@@ -11,6 +11,7 @@ const directories = baselineIndex < 0 ? [resolve(".")] : [resolve(process.argv[b
 const iterations = Number(process.env.BENCH_ITERATIONS || 200);
 if (!Number.isSafeInteger(iterations) || iterations < 20 || iterations > 10000) throw new Error("BENCH_ITERATIONS must be 20–10000");
 const root = await mkdtemp(join(tmpdir(), "gptfree-benchmark-"));
+const quotaCheckedAt = new Date().toISOString();
 
 async function fixture(size, variant) {
   const directory = join(root, `${size}-${variant}`);
@@ -21,7 +22,7 @@ async function fixture(size, variant) {
   }));
   const accounts = Object.fromEntries(rows.map((row, index) => [
     "s" + createHash("sha256").update(row.email).digest("hex").slice(0, 10),
-    { imageQuota: index % 10, successCalls: index % 100, failCalls: index % 5, quotaCheckedAt: "2026-01-01T00:00:00Z" },
+    { imageQuota: index % 10, successCalls: index % 100, failCalls: index % 5, quotaCheckedAt },
   ]));
   const key = randomBytes(32);
   const iv = randomBytes(12);
@@ -57,7 +58,7 @@ try {
       const start = performance.now();
       const snapshot = await manager.snapshot();
       const coldMs = performance.now() - start;
-      const comparable = snapshot.accounts.map(({ id, ...row }) => row);
+      const comparable = snapshot.accounts.map(({ id, quotaState, textSuccessCalls, textFailCalls, textLastUsedAt, restoreAt, limitedUntil, cooldownUntil, ...row }) => row);
       if (expected) assert.deepEqual(comparable, expected);
       else expected = comparable;
       assert.equal(snapshot.accounts.length, size);
@@ -72,6 +73,14 @@ try {
           assert.equal(response.status, 200);
           assert.equal((await response.json()).accounts.length, size);
         }, Math.min(iterations, 100));
+        const { snapshotId } = await (await fetch(base + "/api/accounts", { headers })).json();
+        if (snapshotId) {
+          result.unchangedHttp = await measure(async () => {
+            const response = await fetch(`${base}/api/accounts?since=${snapshotId}`, { headers });
+            assert.equal(response.status, 204);
+            assert.equal(await response.text(), "");
+          }, Math.min(iterations, 100));
+        }
       } finally {
         await service.close();
       }
