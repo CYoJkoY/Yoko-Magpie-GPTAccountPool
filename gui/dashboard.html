@@ -47,18 +47,18 @@
     <p class="footnote" data-icon="shield">独立管理库 · 分组、暂停和移除只影响此列表，不改变原号池调度。额度来自本机统计，并非实时查询。</p>
   </main>
   <dialog id="modal" aria-labelledby="title">
-    <form id="editor" autocomplete="off">
+    <div id="editor">
       <h2 id="title"></h2><p id="intro"></p>
-      <label id="addresses" hidden>邮箱<textarea id="emails" rows="7" spellcheck="false" placeholder="每行一个邮箱，重复项会自动跳过"></textarea></label>
+      <label id="addresses" hidden>邮箱<textarea id="emails" rows="7" autocomplete="off" spellcheck="false" placeholder="每行一个邮箱，重复项会自动跳过"></textarea></label>
       <label id="destination" hidden>分组<select id="target"><option value="normal">常用组</option><option value="burner">备用组</option></select></label>
       <div id="metadata" hidden>
-        <label>标签<input id="tags" placeholder="用逗号分隔，最多 12 个"></label>
-        <label>备注<textarea rows="4" maxlength="240" id="note" placeholder="最多 240 字，勿填写敏感信息"></textarea></label>
+        <label>标签<input id="tags" autocomplete="off" placeholder="用逗号分隔，最多 12 个"></label>
+        <label>备注<textarea rows="4" maxlength="240" autocomplete="off" id="note" placeholder="最多 240 字，勿填写敏感信息"></textarea></label>
       </div>
       <div id="history" hidden></div>
       <p role="alert" id="error" hidden></p>
-      <div class="actions"><button type="button" id="cancel">取消</button><button type="submit" class="primary" id="confirm">确定</button></div>
-    </form>
+      <div class="actions"><button type="button" id="cancel">取消</button><button type="button" class="primary" id="confirm">确定</button></div>
+    </div>
   </dialog>
 </body>
 </html>

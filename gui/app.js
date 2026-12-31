@@ -216,6 +216,10 @@ async function showHistory() {
     history.append(retry);
   }
 }
+function resetEditor() {
+  for (const field of byId("editor").querySelectorAll("input, textarea")) field.value = "";
+  byId("target").selectedIndex = 0;
+}
 function openDialog(kind, rows = []) {
   action = kind;
   targets = rows.map(row => row.id);
@@ -229,7 +233,7 @@ function openDialog(kind, rows = []) {
     remove: `将永久移除 ${rows.length} 条已暂停记录及其标签、备注。原号池不受影响。`,
     audit: "最近 200 次变更，不记录邮箱和备注。",
   };
-  byId("editor").reset();
+  resetEditor();
   byId("title").textContent = labels[kind];
   byId("intro").textContent = intros[kind];
   byId("addresses").hidden = kind !== "import";
@@ -248,8 +252,7 @@ function openDialog(kind, rows = []) {
   if (kind === "audit") showHistory();
   modal.showModal();
 }
-byId("editor").onsubmit = async event => {
-  event.preventDefault();
+byId("confirm").onclick = async () => {
   if (busy || action === "audit") return;
   const data = { revision: snapshot.revision, action };
   if (targets.length) data.ids = targets;
@@ -270,7 +273,10 @@ byId("editor").onsubmit = async event => {
   }
 };
 modal.oncancel = event => { if (busy) event.preventDefault(); };
-modal.onclose = () => byId("editor").reset();
+modal.onclose = resetEditor;
+byId("tags").onkeydown = event => {
+  if (event.key === "Enter" && !event.isComposing && !event.repeat) byId("confirm").click();
+};
 byId("cancel").onclick = () => modal.close();
 byId("refresh").onclick = () => { message("notice", ""); load(); };
 byId("reset").onclick = () => { clearFilters(); render(); };

@@ -1,6 +1,6 @@
 {
   "name": "magpie-gptfree-manager",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Magpie 的本地 GPTFree 账号管理页：加密登记、批量整理、额度与健康度分析。",
   "type": "module",
   "main": "./index.mjs",
@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node index.mjs",
     "check": "node --check index.mjs && node --check gui/entry.js && node --check gui/app.js && node --check lib/gui-service.mjs",
-    "test": "node --test test/manager.test.mjs test/service.test.mjs",
+    "test": "node --test test/manager.test.mjs test/service.test.mjs test/dashboard.mjs",
     "bench": "node scripts/benchmark.mjs"
   },
   "license": "MIT",

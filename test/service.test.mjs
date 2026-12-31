@@ -4,6 +4,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import { startGuiServer } from "../lib/gui-service.mjs";
 import * as plugin from "../index.mjs";
 
@@ -31,6 +32,66 @@ test("Magpie entry, bridge and named plugin hook agree on configuration", async 
   assert.match(await readFile(new URL(`../${page.file}`, import.meta.url), "utf8"), /_magpie\/bridge.js/);
   assert.deepEqual(Object.keys(plugin), ["GPTFreeManagerPlugin"]);
   await assert.rejects(plugin.GPTFreeManagerPlugin({}, { port: -1 }), /端口/);
+});
+
+test("service reclaims the configured port after the old instance exits", async context => {
+  const old = await startGuiServer({ port: 0 });
+  const port = old.port;
+  context.after(() => old.close());
+  await assert.rejects(startGuiServer({ port, retryMs: 20 }), error =>
+    error.code === "EADDRINUSE" && error.message.includes(String(port)));
+  const starting = startGuiServer({ port });
+  const release = setTimeout(() => old.close(), 180);
+  context.after(() => clearTimeout(release));
+  const service = await starting;
+  context.after(() => service.close());
+  assert.equal(service.port, port);
+  const page = await fetch(`http://127.0.0.1:${port}/ui`);
+  assert.match(await page.text(), /name="page-key" content="[a-f0-9]{64}"/);
+});
+
+async function bootstrap(magpie) {
+  const script = await readFile(new URL("../gui/entry.js", import.meta.url), "utf8");
+  const view = { hidden: true, addEventListener(event, callback) { this.click = callback; } };
+  const done = runInNewContext(script, {
+    magpie, URL,
+    document: { querySelector: selector => selector === "#retry" ? view : {} },
+    location: {
+      href: "https://example.org/plugin/entry.html",
+      replace: target => { view.target = target; },
+      reload: () => { view.reloaded = true; },
+    },
+    setTimeout: callback => { view.timeout = callback; }, clearTimeout() {},
+  });
+  return { view, done };
+}
+
+test("entry uses the assigned port or the host service prefix", async () => {
+  const desktop = await bootstrap({ options: { get: async () => ({ port: 43100 }) } });
+  await desktop.done;
+  assert.equal(desktop.view.target, "http://127.0.0.1:43100/ui");
+  const web = await bootstrap({ service: "../proxy/account-manager" });
+  await web.done;
+  assert.equal(web.view.target, "https://example.org/proxy/account-manager/ui");
+});
+
+test("entry offers retry on bridge failure, invalid port or stalled startup", async () => {
+  for (const magpie of [{}, { options: { get: () => ({ port: 65536 }) } }]) {
+    const { view, done } = await bootstrap(magpie);
+    await done;
+    assert.equal(view.hidden, false);
+    assert.equal(view.target, undefined);
+    view.click();
+    assert.equal(view.reloaded, true);
+  }
+  let finish;
+  const ready = new Promise(resolve => { finish = resolve; });
+  const { view, done } = await bootstrap({ ready, options: { get: () => ({}) } });
+  view.timeout();
+  assert.equal(view.hidden, false);
+  finish();
+  await done;
+  assert.equal(view.target, undefined);
 });
 
 test("loopback service checks Host, origin, page key and fixed paths", async context => {
