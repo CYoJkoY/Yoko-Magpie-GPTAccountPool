@@ -549,7 +549,7 @@ test("maintenance telemetry refreshes safely without replacing drafts and stops 
     requests++;
     return route.fulfill({ status, contentType: "application/json", headers: { "Access-Control-Allow-Origin": "null" }, body: JSON.stringify(status === 200 ? value : { error: "页面已过期" }) });
   });
-  await page.clock.install();
+  await page.clock.install({ time: instant });
   await page.goto(`http://127.0.0.1:${host.address().port}`);
   const frame = page.frameLocator("iframe");
   await frame.locator("#list article").waitFor();
@@ -558,7 +558,6 @@ test("maintenance telemetry refreshes safely without replacing drafts and stops 
   assert.doesNotMatch(await frame.locator("#list").textContent(), /0 次/);
   await frame.locator("#maintenance").click();
   await frame.locator("#maintenanceForm").waitFor();
-  await page.clock.pauseAt(new Date());
   assert.equal(await frame.locator('[data-maintenance-count="healthy"]').textContent(), "4");
   assert.equal(await frame.locator("#maintenanceProgress").getAttribute("max"), "9");
   await frame.locator('[name="intervalMinutes"]').fill("45");
