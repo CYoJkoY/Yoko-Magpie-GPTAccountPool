@@ -1,4 +1,4 @@
-import { decodeFile, maskedEmail, maxBytes, parseBatch } from "./import-format.mjs";
+import { decodeFile, firstColumn, maskedEmail, maxBytes, parseBatch } from "./import-format.mjs";
 
 const byId = id => document.getElementById(id);
 const searchIndex = new WeakMap();
@@ -414,18 +414,26 @@ function selectImportLine(line) {
   input.focus();
   input.setSelectionRange(start, end < 0 ? source.length : end);
 }
-function showIssues(issues) {
-  const list = byId("issues");
-  if (!batch?.errorLines.length) return message("issues", issues.join("\n"));
+function showLocations(id, descriptions, lines) {
+  const list = byId(id);
+  if (!lines.length) return message(id, descriptions.join("\n"));
   list.hidden = false;
-  list.replaceChildren(...issues.map((text, index) => {
+  list.replaceChildren(...descriptions.map((text, index) => {
     const button = element("button", text);
     button.type = "button";
     button.title = "定位到原文";
-    button.onclick = () => selectImportLine(batch.errorLines[index]);
+    button.onclick = () => selectImportLine(lines[index]);
     return button;
   }));
 }
+function showDuplicates() {
+  byId("duplicates").hidden = !batch?.duplicates;
+  if (!batch?.duplicates || !byId("duplicates").open) return byId("duplicateRows").replaceChildren();
+  const unit = batch.format === "JSON" ? "项" : "行";
+  const descriptions = batch.duplicateRows.map(({ line, first }) => `第 ${line} ${unit}重复，保留第 ${first} ${unit}`);
+  showLocations("duplicateRows", descriptions, unit === "行" ? batch.duplicateRows.map(row => row.line) : []);
+}
+byId("duplicates").ontoggle = showDuplicates;
 function previewImport() {
   batch = undefined;
   let issues = [];
@@ -433,7 +441,7 @@ function previewImport() {
   const text = byId("emails").value;
   if (text.trim()) {
     try {
-      batch = parseBatch(text, byId("target").value);
+      batch = parseBatch(text, byId("target").value, byId("batchTag").value);
       issues = batch.errors;
       summary = `${batch.format} · 有效 ${batch.records.length - batch.duplicates}（常用 ${batch.counts.normal}，备用 ${batch.counts.burner}）· 批内重复 ${batch.duplicates} · 错误 ${issues.length}`;
     } catch (error) {
@@ -442,9 +450,13 @@ function previewImport() {
     }
   }
   byId("preview").textContent = summary;
+  const projection = issues.length && !readingFile && replacement === undefined ? firstColumn(text) : null;
+  byId("columnChoice").hidden = !projection;
+  byId("columnHint").textContent = projection ? `首列有 ${projection.count} 条邮箱。清理将替换输入框内容，删除注释及其他列，不会立即导入。` : "";
   byId("sample").hidden = !batch?.records.length;
   showSample();
-  showIssues(issues);
+  showDuplicates();
+  showLocations("issues", issues, batch?.errorLines ?? []);
   byId("skipRow").hidden = !batch?.records.length || !issues.length;
   updateImportButton();
 }
@@ -490,6 +502,15 @@ async function readImport(files) {
   }
 }
 byId("emails").oninput = editImport;
+byId("keepEmails").onclick = () => {
+  if (busy || readingFile || replacement !== undefined) return;
+  const input = byId("emails");
+  const projection = firstColumn(input.value);
+  if (!projection) return;
+  input.value = projection.text;
+  editImport();
+  byId("sample").open = true;
+};
 byId("replaceFile").onclick = () => {
   if (replacement === undefined || busy) return;
   byId("emails").value = replacement;
@@ -497,6 +518,11 @@ byId("replaceFile").onclick = () => {
 };
 byId("sample").ontoggle = showSample;
 byId("skipInvalid").onchange = updateImportButton;
+byId("batchTag").oninput = () => {
+  byId("skipInvalid").checked = false;
+  message("error", "");
+  previewImport();
+};
 byId("target").onchange = () => { if (action === "import") previewImport(); };
 byId("chooseFile").onclick = () => byId("batchFile").click();
 byId("batchFile").onchange = event => {
@@ -528,7 +554,8 @@ function resetEditor() {
   readingFile = false;
   batch = undefined;
   replacement = undefined;
-  byId("sample").open = false;
+  byId("sample").open = byId("duplicates").open = false;
+  byId("duplicateRows").replaceChildren();
   byId("sampleRows").replaceChildren();
   byId("replaceFile").hidden = true;
   byId("skipInvalid").checked = byId("formats").open = byId("confirm").disabled = false;

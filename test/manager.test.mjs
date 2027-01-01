@@ -9,7 +9,7 @@ import { appendAccountAudit, readAccountAudit } from "../lib/account-audit.mjs";
 import { mergeAccountMeta, normalizeAccountMeta } from "../lib/account-meta.mjs";
 import { createManager, InputError } from "../lib/manager.mjs";
 import { readVault } from "../lib/pool-vault.mjs";
-import { decodeFile, parseBatch } from "../lib/import-format.mjs";
+import { decodeFile, firstColumn, parseBatch } from "../lib/import-format.mjs";
 
 const roots = [];
 async function root() {
@@ -81,6 +81,41 @@ test("malformed or unsupported fields reject the entire import without changing 
     'email,group\nname@example.org', JSON.stringify([{ email: "name@example.org", note: "x".repeat(241) }]),
   ]) await assert.rejects(register(manager, sample), InputError);
   assert.equal((await manager.snapshot()).revision, initial.revision);
+});
+
+test("dash tables, labeled fields and first-column cleanup keep only registry metadata", async () => {
+  const dashed = parseBatch("账号----分组----标签----备注\nfirst@example.org----备用----设计----待核对\nsecond@example.org------------首次");
+  assert.equal(dashed.format, "分隔表");
+  assert.deepEqual(dashed.records[0], { email: "first@example.org", group: "burner", tags: ["设计"], note: "待核对" });
+  assert.equal(dashed.records[1].group, "normal");
+  assert.equal(dashed.records[1].note, "首次");
+  const omitted = parseBatch("账号----分组----标签----备注\nomitted@example.org------------仅标签");
+  assert.deepEqual(omitted.records, [{ email: "omitted@example.org", group: "normal", tags: [], note: "仅标签" }]);
+  assert.throws(() => parseBatch("账号----分组\noversized@example.org-----备用"), /分隔符过长/);
+  const mixed = parseBatch("账号--分组--标签--备注\nmixed@example.org---备用--设计----混用分隔符");
+  assert.deepEqual(mixed.records, [{ email: "mixed@example.org", group: "burner", tags: ["设计"], note: "混用分隔符" }]);
+  const labeled = parseBatch("邮箱：third@example.org | 分组：常用 | 标签：测试, 核对");
+  assert.equal(labeled.format, "字段文本");
+  assert.deepEqual(labeled.records, [{ email: "third@example.org", group: "normal", tags: ["测试", "核对"], note: "" }]);
+  const repeated = parseBatch("fourth@example.org\nFourth@example.org");
+  assert.deepEqual(repeated.duplicateRows, [{ line: 2, first: 1 }]);
+  const tagged = parseBatch("fifth@example.org", "normal", " 12月 批次 ");
+  assert.deepEqual(tagged.records[0].tags, ["12月 批次"]);
+  const cleanup = firstColumn("# seller list\nsixth@example.org--------2FA----{{SECRET_ab12cd34}}\nseventh@example.org----{{TOKEN_cd56ef78}}");
+  assert.deepEqual(cleanup, { text: "sixth@example.org\nseventh@example.org", count: 2 });
+  assert.equal(firstColumn("missing@example.org\nnot-an-address"), null);
+  assert.equal(firstColumn("eighth@example.org,ninth@example.org"), null);
+  assert.deepEqual(firstColumn("tenth@example.org,{{TOKEN_ab12cd34}}\neleventh@example.org----{{SECRET_cd56ef78}}"), {
+    text: "tenth@example.org\neleventh@example.org",
+    count: 2,
+  });
+  assert.match(parseBatch("账号----分组\nbad----备用").errors[0], /邮箱格式不正确/);
+  assert.throws(() => parseBatch("sixth@example.org", "normal", "a,b"), /批次标签/);
+  const manager = createManager(await root());
+  await register(manager, cleanup.text);
+  const stored = await manager.snapshot();
+  assert.equal(stored.accounts.length, 2);
+  assert.doesNotMatch(JSON.stringify(stored.accounts), /----2FA|{{SECRET_ab12cd34}}|{{TOKEN_cd56ef78}}/);
 });
 
 test("mixed address lists preserve source lines and never extract part of an invalid line", () => {

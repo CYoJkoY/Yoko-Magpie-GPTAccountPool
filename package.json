@@ -1,6 +1,6 @@
 {
   "name": "magpie-gptfree-manager",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Magpie 的本地 GPTFree 账号管理页：加密登记、批量整理、额度与健康度分析。",
   "type": "module",
   "main": "./index.mjs",

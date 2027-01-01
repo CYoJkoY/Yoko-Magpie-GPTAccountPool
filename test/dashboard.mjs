@@ -152,6 +152,9 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
     name: "accounts.csv", mimeType: "text/csv", buffer: Buffer.from("邮箱,分组,备注\nfile@example.org,备用组,CSV sample\ninvalid,常用组,bad\nFILE@example.org,常用组,duplicate"),
   });
   await frame.locator("#preview").filter({ hasText: "批内重复 1" }).waitFor();
+  await click("#duplicates summary");
+  assert.match(await text("#duplicateRows"), /第 4 行重复，保留第 2 行/);
+  await click("#duplicates summary");
   assert.match(await text("#issues"), /第 3 行/);
   await click("#issues button");
   assert.equal(await frame.locator("#emails").evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd)), "invalid,常用组,bad");
@@ -218,5 +221,21 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   await save();
   assert.doesNotMatch((await clean).postData(), /local only|邮箱/);
   assert.equal(await frame.locator("#list article").count(), 4);
+  await click("#add");
+  await frame.locator("#emails").fill("seller@example.org--------2FA----{{TOKEN_ab12cd34}}\nother@example.org,----{{SECRET_cd56ef78}}");
+  await frame.locator("#columnChoice").waitFor();
+  assert.ok(await frame.locator("#confirm").isDisabled());
+  await frame.locator("#batchTag").fill("12月批次");
+  await click("#keepEmails");
+  await frame.locator("#preview").filter({ hasText: "有效 2" }).waitFor();
+  const sanitized = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/api/actions"));
+  await save();
+  const payload = (await sanitized).postData();
+  assert.doesNotMatch(payload, /2FA|TOKEN_ab12cd34|SECRET_cd56ef78/);
+  assert.match(payload, /12月批次/);
+  assert.equal(await frame.locator("#list article").count(), 6);
+  await frame.locator("#search").fill("12月批次");
+  assert.equal(await frame.locator("#list article").count(), 2);
+  await frame.locator("#search").fill("");
   assert.deepEqual(errors, []);
 });

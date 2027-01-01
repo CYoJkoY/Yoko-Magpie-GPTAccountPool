@@ -132,15 +132,17 @@ dialog:has(#addresses:not([hidden])) { width: min(560px, 94vw); }
 #dropzone small, #connection { display: block; }
 #formats, #issues, #preview, #skipRow, #connection { font-size: 13px; }
 #addresses summary { cursor: pointer; color: var(--accent); }
-#sample { margin-top: 8px; font-size: 13px; }
+#sample, #duplicates { margin-top: 8px; font-size: 13px; }
+#columnChoice { padding: 10px 12px; margin-bottom: 12px; background: var(--soft); border-radius: 9px; font-size: 13px; }
+#columnHint { margin: 0 0 8px; }
 #sampleRows > div { padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 #sampleRows small { display: block; white-space: pre-wrap; }
 #formats pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #preview { margin-top: 12px; padding: 10px 12px; background: var(--tint); color: var(--accent); border-radius: 9px; }
 #issues, #connection { color: var(--amber); }
-#issues { max-height: 92px; overflow: auto; white-space: pre-line; margin-top: 8px; }
-#issues button { width: 100%; min-height: 30px; text-align: left; justify-content: flex-start; padding: 4px; background: transparent; border: 0; color: inherit; }
-#issues button:hover { text-decoration: underline; }
+#issues, #duplicateRows { max-height: 110px; overflow: auto; white-space: pre-line; margin-top: 8px; }
+#issues button, #duplicateRows button { width: 100%; min-height: 30px; text-align: left; justify-content: flex-start; padding: 4px; background: transparent; border: 0; color: inherit; }
+#issues button:hover, #duplicateRows button:hover { text-decoration: underline; }
 #skipRow input { margin: 0; width: 16px; }
 .actions { justify-content: flex-end; margin-top: 22px; }
 #history > div { padding-block: 10px; border-bottom: 1px solid var(--line); }
