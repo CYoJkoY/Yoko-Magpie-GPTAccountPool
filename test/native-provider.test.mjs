@@ -107,7 +107,7 @@ await import(${JSON.stringify(pathToFileURL(resolve(hostPath)).href)});
   const pool = providers.find(value => value.id === providerID);
   assert.match(pool.icon, /^data:image\/svg\+xml;base64,/);
   assert.equal(pool.signedIn, true);
-  assert.match(pool.accountId, /1 个待验证账号$/);
+  assert.match(pool.accountId, /1 个已登记账号$/);
   assert.equal(pool.single, true);
   assert.ok(pool.models.some(value => value.id === "synthetic-codex"));
   const loaded = (await rpc("load", { provider: providerID })).result;

@@ -8,17 +8,17 @@ export function setupProvider({ api }) {
 
   function display(value) {
     const states = { unavailable: "此页面未连接 Magpie 插件宿主。请在 Magpie 中加载插件后打开管理页。",
-      empty: "尚无可调用账号。请到 Magpie 供应商的登录选项选择「官方设备码登录并加入号池（首次使用）」，在官方页面完成授权；仅导入邮箱和密码不能直接调用。",
+      empty: "账号池尚无账号。请先导入账号，或到 Magpie 供应商的登录选项选择「官方设备码登录并加入号池（首次使用）」。",
       pending: "账号已保存，尚未同步供应商连接。", error: value.error || "供应商连接同步失败。",
       synced: "本地供应商连接已同步。这不代表上游已验证，请检查模型或在聊天中验证。" };
     byId("providerStatus").textContent = states[value.state] || "供应商状态未知，请重新检查。";
     const accounts = value.accounts;
-    byId("providerAccounts").textContent = accounts ? `已保存 ${accounts.total} 个账号，其中 ${accounts.eligible} 个具备令牌且未被本地状态排除。` : "无法读取账号状态。";
+    byId("providerAccounts").textContent = accounts ? `已保存 ${accounts.total} 个账号，其中 ${accounts.eligible} 个当前具备 Codex 调用条件。所有已登记账号均可接入供应商。` : "无法读取账号状态。";
     byId("providerReasons").textContent = accounts ? Object.entries(accounts.reasons).filter(([reason]) => reason !== "eligible")
       .map(([reason, count]) => `${providerLabels[reason] || reason}：${count}`).join("；") : "";
     byId("providerCheck").textContent = value.check ? value.check.ok ?
       `模型发现成功：${value.check.modelCount} 个模型。这不是一次实际生成测试。` : `模型发现失败：${value.check.error}` : "尚未检查模型权限。检查只读取模型列表，不会发送聊天请求。";
-    byId("connectProvider").disabled = busy || !value.native || !accounts?.eligible;
+    byId("connectProvider").disabled = busy || !value.native || !accounts?.total;
   }
 
   async function update(connect = false) {

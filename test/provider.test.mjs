@@ -61,7 +61,7 @@ test("native hooks register a distinct provider, preserve overrides and connect 
   assert.equal(JSON.stringify(await loader(hooks)).includes("synthetic-access"), false);
 });
 
-test("password-only, expired, paused and explicitly invalid accounts cannot activate the provider", async context => {
+test("all registered accounts can activate the provider while runtime eligibility stays strict", async context => {
   const rows = [account("password@example.org", { password: "synthetic-password" }),
     { ...account("paused@example.org"), meta: { disabled: true } },
     { ...account("invalid@example.org"), maintenance: { status: "invalid" } },
@@ -69,7 +69,7 @@ test("password-only, expired, paused and explicitly invalid accounts cannot acti
   const root = await fixture(context, rows);
   const hooks = createPoolProvider(root, { now: () => initialTime });
   const result = await hooks.auth.methods.find(method => method.type === "api").authorize();
-  assert.equal(result.type, "failed");
+  assert.deepEqual(result, { type: "success", key: poolMarker });
   assert.equal(JSON.stringify(result).includes("synthetic-password"), false);
   assert.equal(accountEligibility(account("tokens@example.org", { sessionToken: "web-only" }), initialTime), "missing-token");
 });

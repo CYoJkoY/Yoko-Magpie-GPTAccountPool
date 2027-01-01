@@ -48,20 +48,21 @@ test("background reconciliation connects later imports without an open dashboard
   assert.equal((await connection.status()).state, "unavailable");
 });
 
-test("connection is generated only for eligible records and never stores account secrets in host auth", async context => {
+test("connection is generated for every registered record and never stores account secrets in host auth", async context => {
   const { connection, manager, add } = await fixture(context);
   const writes = [];
   connection.attach({ client: { auth: { set: async value => writes.push(value) } } });
   await manager.apply({ action: "import", emails: "address@example.org", revision: "", group: "normal" });
   await connection.sync();
-  assert.equal((await connection.status()).state, "empty");
-  assert.equal(writes.length, 0);
+  assert.equal((await connection.status()).state, "synced");
+  assert.equal(writes.length, 1);
+  assert.match(writes[0].body.accountId, /1 个已登记账号$/);
   await add();
   await Promise.all([connection.sync(), connection.sync()]);
-  assert.equal(writes.length, 1);
+  assert.equal(writes.length, 2);
   assert.equal(writes[0].path.id, providerID);
   assert.equal(writes[0].body.key, poolMarker);
-  assert.match(writes[0].body.accountId, /1 个待验证账号$/);
+  assert.match(writes[1].body.accountId, /2 个已登记账号$/);
   assert.equal(JSON.stringify(writes).includes("synthetic-access"), false);
   assert.equal(JSON.stringify(writes).includes("example.org"), false);
   const value = await connection.status();
@@ -73,11 +74,20 @@ test("connection is generated only for eligible records and never stores account
   assert.equal(snapshot.accounts.find(row => row.email.startsWith("sy")).provider.state, "eligible");
   await manager.apply({ action: "pause", ids: [snapshot.accounts.find(row => row.email.startsWith("sy")).id], revision: snapshot.revision });
   await connection.sync();
-  assert.equal((await connection.status()).state, "empty");
+  assert.equal((await connection.status()).state, "synced");
   const paused = await manager.snapshot();
   await manager.apply({ action: "resume", ids: [paused.accounts.find(row => row.email.startsWith("sy")).id], revision: paused.revision });
   await connection.sync();
   assert.equal(writes.length, 2);
+});
+
+test("empty registries cannot activate the provider", async context => {
+  const { connection } = await fixture(context);
+  const writes = [];
+  connection.attach({ client: { auth: { set: async value => writes.push(value) } } });
+  await connection.sync();
+  assert.equal((await connection.status()).state, "empty");
+  assert.equal(writes.length, 0);
 });
 
 test("background auth writes retain initialization scope, not a different account's request scope", async context => {
