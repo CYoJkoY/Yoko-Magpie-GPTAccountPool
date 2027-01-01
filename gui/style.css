@@ -14,6 +14,8 @@
   --red: #a13936;
   --rose: #ffedeb;
   --ring: #2c947a;
+  --control-gap: 8px;
+  --section-gap: 16px;
   font: 14px/1.55 system-ui, "Microsoft YaHei", sans-serif;
   font-variant-numeric: tabular-nums;
   background: var(--bg);
@@ -25,8 +27,17 @@
 .onboarding > button { flex-shrink: 0; }
 .deviceInstructions { padding: 12px; border: 1px solid var(--line); border-radius: 8px; line-height: 1.8; font-weight: 600; user-select: text; }
 .deviceInstructions:empty { display: none; }
-#authorizationModal .actions { flex-wrap: wrap; }
+#authorizationModal { width: min(580px, 94vw); }
 #authorizationModal p, #authorizationModal code { overflow-wrap: anywhere; }
+#authorizationQueue { padding: 12px; border-radius: 9px; background: var(--soft); }
+#authorizationStatus { font-weight: 550; }
+#authorizationError { color: var(--red); }
+.authorizationActions { display: grid; gap: 12px; padding-top: var(--section-gap); margin-top: var(--section-gap); border-top: 1px solid var(--line); }
+.actionGroup { display: flex; flex-wrap: wrap; gap: var(--control-gap); }
+.actionGroup > button { flex: 1 1 140px; }
+#authorizationStart { flex-grow: 2; }
+.authorizationHelp { margin-top: var(--section-gap); }
+.authorizationHelp summary, .providerHelp summary { cursor: pointer; color: var(--accent); }
 @media (max-width: 640px) {
   .onboarding { flex-direction: column; align-items: stretch; padding: 16px; }
 }
@@ -53,7 +64,7 @@
 body, h1, h2, p { margin: 0; }
 main { max-width: 1336px; margin: auto; padding: clamp(16px, 3.4vw, 46px); }
 header, nav, button, .tools, .search, #bulk, footer, .actions, .footnote, #history > div {
-  display: flex; align-items: center; gap: 9px;
+  display: flex; align-items: center; gap: var(--control-gap);
 }
 header, nav, .tools, #bulk { flex-wrap: wrap; }
 header { gap: 14px; margin-bottom: 26px; }
@@ -66,7 +77,7 @@ button, input, select, textarea {
   color: inherit; font: inherit; background: var(--paper); border: 1px solid var(--line);
   padding: 8px 12px; min-height: 38px; border-radius: 9px; min-width: 0;
 }
-button { justify-content: center; font-weight: 550; cursor: pointer; transition: background .15s, border-color .15s, transform .15s; }
+button { justify-content: center; font-weight: 550; overflow-wrap: anywhere; cursor: pointer; transition: background .15s, border-color .15s, transform .15s; }
 button:enabled:hover { border-color: var(--ring); background: var(--soft); }
 button:enabled:active { transform: scale(.975); }
 button:disabled { cursor: not-allowed; opacity: .48; }
@@ -133,6 +144,10 @@ footer { padding: 12px 18px; border-top: 1px solid var(--line); }
 dialog { color: inherit; width: min(470px, 94vw); padding: 24px; overflow: auto; max-height: 90vh; box-shadow: 0 16px 64px #102e2640; }
 dialog * { min-width: 0; box-sizing: border-box; }
 dialog::backdrop { background: #0f201d66; }
+dialog .dialogIntro { margin-top: 10px; color: var(--sub); line-height: 1.65; }
+.dialogStack { display: grid; gap: 12px; margin-top: var(--section-gap); }
+dialog :is(.hint, .muted) { font-size: 13px; color: var(--sub); line-height: 1.65; }
+dialog summary { min-height: 32px; padding-block: 5px; }
 dialog label { display: block; margin: 14px 0; }
 dialog :is(input, select, textarea) { display: block; margin-top: 6px; width: 100%; max-width: none; resize: vertical; }
 dialog:has(#addresses:not([hidden])) { width: min(560px, 94vw); }
@@ -159,11 +174,12 @@ dialog label:has(> input[type=checkbox]) input { flex: 0 0 16px; width: 16px; mi
 #issues button, #duplicateRows button { width: 100%; min-height: 30px; text-align: left; justify-content: flex-start; padding: 4px; background: transparent; border: 0; color: inherit; }
 #issues button:hover, #duplicateRows button:hover { text-decoration: underline; }
 #skipRow input { margin: 0; width: 16px; }
-.actions { justify-content: flex-end; margin-top: 22px; }
+.actions { flex-wrap: wrap; justify-content: flex-end; margin-top: 22px; }
 #maintenanceModal { width: min(580px, 94vw); }
 #maintenanceFields { border: 0; padding: 0; margin: 0; }
 #maintenanceIntro, #maintenanceStatus, #maintenanceError { overflow-wrap: anywhere; }
 #maintenanceStatus, #maintenanceError { padding: 12px; border-radius: 10px; background: var(--tint); color: var(--accent); }
+#maintenanceStatus, #maintenanceError:not([hidden]) { margin-top: var(--section-gap); }
 .maintenanceGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 #history > div { padding-block: 10px; border-bottom: 1px solid var(--line); }
 #history small { margin: 0; }
@@ -189,7 +205,7 @@ dialog label:has(> input[type=checkbox]) input { flex: 0 0 16px; width: 16px; mi
 }
 @media (max-width: 640px) {
   main { padding: 18px 12px; }
-  nav { display: flex; flex-wrap: wrap; width: 100%; gap: 5px; }
+  nav { display: flex; flex-wrap: wrap; width: 100%; gap: var(--control-gap); }
   nav button { flex: 1 0 auto; }
   .maintenanceGrid { grid-template-columns: minmax(0, 1fr); gap: 0; }
   nav button { font-size: 13px; padding-inline: 2px; gap: 4px; }
@@ -207,11 +223,14 @@ dialog label:has(> input[type=checkbox]) input { flex: 0 0 16px; width: 16px; mi
   .metrics > div:nth-child(even) { padding-left: 12px; }
   select { font-size: 13px; }
   #picked { width: 100%; }
-  #bulk { gap: 5px; }
+  #bulk { gap: var(--control-gap); }
   #bulk button { padding-inline: 6px; }
   .row { grid-template-columns: 16px minmax(0, 1.25fr) minmax(0, 1fr) 34px; }
   .identity strong { font-size: 13px; }
   dialog { padding: 18px; }
+  nav button, #bulk button, dialog button, dialog summary { min-height: 44px; }
+  dialog .actions > button { flex: 1 1 120px; }
+  .actionGroup > button { flex-basis: 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }
@@ -223,6 +242,7 @@ dialog label:has(> input[type=checkbox]) input { flex: 0 0 16px; width: 16px; mi
 #providerModal { max-width: min(38rem, calc(100vw - 2rem)); }
 #providerModal code { overflow-wrap: anywhere; }
 #providerModal .actions { flex-wrap: wrap; }
+#providerModal > button, #providerModal > p:not(.dialogIntro):not(:empty) { margin-top: var(--section-gap); }
 @media (max-width: 640px) {
   #connectProvider { flex: 1 0 100%; order: -1; }
   #reloadProvider, #closeProvider { flex: 1; }

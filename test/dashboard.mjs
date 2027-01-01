@@ -13,6 +13,26 @@ import { readVault } from "../lib/pool-vault.mjs";
 import { createPoolProvider } from "../lib/pool-provider.mjs";
 import { createPoolConnection } from "../lib/pool-connection.mjs";
 
+async function assertDialogLayout(frame, selector, compact) {
+  const layout = await frame.locator(selector).evaluate(dialog => {
+    const controls = [...dialog.querySelectorAll("button")].map(button => {
+      const bounds = button.getBoundingClientRect();
+      return { id: button.id, left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom, height: bounds.height, width: bounds.width };
+    }).filter(bounds => bounds.height > 0 && bounds.width > 0);
+    const title = dialog.querySelector("h2").getBoundingClientRect();
+    const intro = dialog.querySelector(".dialogIntro").getBoundingClientRect();
+    return { controls, introGap: intro.top - title.bottom };
+  });
+  assert.ok(layout.introGap >= 8, `${selector}: title and introduction touch`);
+  for (const [index, control] of layout.controls.entries()) {
+    assert.ok(control.height >= (compact ? 44 : 38), `${control.id}: target too small`);
+    for (const other of layout.controls.slice(index + 1)) {
+      const separation = Math.max(other.left - control.right, control.left - other.right, other.top - control.bottom, control.top - other.bottom);
+      assert.ok(separation >= 7.5, `${control.id} and ${other.id}: controls too close (${separation}px)`);
+    }
+  }
+}
+
 test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process.env.TEST_DASHBOARD }, async context => {
   const { chromium } = createRequire(import.meta.url)("playwright");
   const root = await mkdtemp(join(tmpdir(), "gptfree-dashboard-"));
@@ -102,7 +122,9 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
     await page.emulateMedia({ colorScheme: scheme });
     for (const width of [320, 390, 840, 1220]) {
       await page.setViewportSize({ width, height: 900 });
+      await page.locator("iframe").evaluate((element, pixels) => { element.width = pixels; }, width);
       assert.ok(await frame.locator("#providerModal").evaluate(element => element.scrollWidth <= element.clientWidth), `provider dialog overflow at ${width}px ${scheme}`);
+      await assertDialogLayout(frame, "#providerModal", width <= 640);
     }
   }
   await click("#closeProvider");
@@ -290,9 +312,10 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   await frame.locator("#providerCheck").filter({ hasText: "模型发现成功" }).waitFor();
   assert.equal(modelRequests, 2);
   for (const width of [320, 950]) {
-    await page.locator("iframe").evaluate((element, value) => { element.style.width = `${value}px`; }, width);
+    await page.locator("iframe").evaluate((element, pixels) => { element.width = pixels; }, width);
     await frame.locator("#providerTitle").scrollIntoViewIfNeeded();
     assert.ok(await frame.locator("#providerModal").evaluate(element => element.scrollWidth <= element.clientWidth));
+    await assertDialogLayout(frame, "#providerModal", width <= 640);
   }
   await page.emulateMedia({ colorScheme: "light" });
   if (process.env.QA_PROVIDER_SCREENSHOT) await page.screenshot({ path: process.env.QA_PROVIDER_SCREENSHOT });
@@ -328,6 +351,7 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
     for (const width of [320, 640, 1200]) {
       await page.locator("iframe").evaluate((element, pixels) => { element.width = pixels; }, width);
       assert.ok(await frame.locator("#maintenanceModal").evaluate(element => element.scrollWidth <= element.clientWidth), `maintenance overflow at ${width}px ${scheme}`);
+      await assertDialogLayout(frame, "#maintenanceModal", width <= 640);
     }
   }
   if (process.env.QA_MAINTENANCE_SCREENSHOT) await page.screenshot({ path: process.env.QA_MAINTENANCE_SCREENSHOT });
@@ -403,6 +427,8 @@ test("management-page onboarding, official browser bridge and read-error recover
     for (const width of [320, 640, 1200]) {
       await page.setViewportSize({ width, height: 1000 });
       assert.ok(await frame.locator("#authorizationModal").evaluate(element => element.scrollWidth <= element.clientWidth), `authorization overflow ${width} ${scheme}`);
+      await assertDialogLayout(frame, "#authorizationModal", width <= 640);
+      if (process.env.QA_AUTHORIZATION_SCREENSHOT && width === 320 && scheme === "dark") await page.screenshot({ path: process.env.QA_AUTHORIZATION_SCREENSHOT, animations: "disabled" });
     }
   }
   await click("#authorizationCancel");
@@ -450,13 +476,23 @@ test("management-page onboarding, official browser bridge and read-error recover
   await frame.locator("#authorizationStatus").filter({ hasText: "授权已加密保存" }).waitFor();
   assert.equal((await readVault(root)).rows.length, 1);
   assert.equal(syncs, 2);
+  await frame.locator(".authorizationHelp summary").focus();
+  await frame.locator(".authorizationHelp summary").press("Enter");
+  assert.equal(await frame.locator(".authorizationHelp").evaluate(element => element.open), true);
   for (const scheme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme: scheme });
     for (const width of [320, 640, 1200]) {
       await page.setViewportSize({ width, height: 1000 });
       assert.ok(await frame.locator("#authorizationModal").evaluate(element => element.scrollWidth <= element.clientWidth), `queue overflow ${width} ${scheme}`);
+      await assertDialogLayout(frame, "#authorizationModal", width <= 640);
+      if (process.env.QA_QUEUE_SCREENSHOT && width === 1200 && scheme === "light") await page.screenshot({ path: process.env.QA_QUEUE_SCREENSHOT, animations: "disabled" });
     }
   }
+  await frame.locator("html").evaluate(element => { element.style.fontSize = "28px"; });
+  await page.setViewportSize({ width: 320, height: 1000 });
+  assert.ok(await frame.locator("#authorizationModal").evaluate(element => element.scrollWidth <= element.clientWidth), "queue overflow at 200% text size");
+  await assertDialogLayout(frame, "#authorizationModal", true);
+  await frame.locator("html").evaluate(element => { element.style.fontSize = ""; });
   await click("#authorizationClose");
   for (const width of [320, 640, 1200]) {
     await page.setViewportSize({ width, height: 1000 });
