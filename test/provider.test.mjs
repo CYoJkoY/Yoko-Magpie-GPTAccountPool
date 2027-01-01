@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { createPoolProvider } from "../lib/pool-provider.mjs";
 import { providerID, poolMarker, codexBase } from "../lib/provider-config.mjs";
-import { accountEligibility, createPoolRuntime } from "../lib/pool-runtime.mjs";
+import { accountEligibility, createPoolRuntime, providerCredentials } from "../lib/pool-runtime.mjs";
 import { flushProviderStats } from "../lib/provider-stats.mjs";
 import { createManager } from "../lib/manager.mjs";
 import { createAccountMaintenance } from "../lib/account-maintenance.mjs";
@@ -396,5 +396,120 @@ test("generation 401 does not refresh and replay an already sent request", async
   } });
   const options = await loader(hooks);
   assert.equal((await options.fetch(`${codexBase}/responses`, request())).status, 401);
+  assert.deepEqual(paths, ["/backend-api/codex/models", "/backend-api/codex/responses"]);
+});
+
+test("web access tokens discover models and send Responses without OAuth refresh", async context => {
+  const credentials = { password: "synthetic-password", totp: "synthetic-totp", sessionToken: "synthetic-cookie",
+    webAccessToken: "synthetic-web-access", webAccountId: "synthetic-web-account", accountId: "unused-oauth-account",
+    webExpiresAt: new Date(initialTime + 30000).toISOString() };
+  const root = await fixture(context, [account("web@example.org", credentials)]);
+  const paths = [];
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
+    paths.push(new URL(url).pathname);
+    assert.equal(init.headers.get("authorization"), `Bearer ${credentials.webAccessToken}`);
+    assert.equal(init.headers.get("chatgpt-account-id"), "synthetic-web-account");
+    assert.equal(init.headers.get("cookie"), null);
+    assert.equal(init.redirect, "error");
+    assert.equal(init.credentials, "omit");
+    if (String(url).includes("/models?")) return catalog(["web-model"]);
+    assert.equal(new URL(url).pathname, "/backend-api/codex/responses");
+    assert.equal(JSON.parse(init.body).model, "web-model");
+    return finished();
+  } });
+  const snapshot = await createManager(root, { now: () => initialTime }).snapshot();
+  assert.equal(snapshot.accounts[0].provider.state, "eligible");
+  assert.ok((await hooks.provider.models({}, { auth }))["web-model"]);
+  const options = await loader(hooks);
+  const response = await options.fetch(`${codexBase}/responses`, request({ model: "web-model", stream: false }));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).status, "completed");
+  assert.deepEqual(paths, ["/backend-api/codex/models", "/backend-api/codex/responses"]);
+  assert.deepEqual((await readVault(root)).rows[0].credentials, credentials);
+});
+
+test("web credentials enforce identity, expiry and pauses independently of OAuth state", () => {
+  const jwt = payload => `synthetic.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.synthetic`;
+  const row = account("web@example.org", { webAccessToken: jwt({ email: "web@example.org", exp: initialTime / 1000 + 60 }),
+    webExpiresAt: new Date(initialTime + 3600000).toISOString() });
+  assert.equal(accountEligibility(row, initialTime), "eligible");
+  assert.equal(accountEligibility(row, initialTime + 60000), "expired");
+  assert.equal(accountEligibility({ ...row, meta: { disabled: true } }, initialTime), "paused");
+  assert.equal(providerCredentials({ ...row, meta: { disabled: true } }, initialTime), undefined);
+  const mismatch = { ...row, credentials: { ...row.credentials, webAccessToken: jwt({ email: "other@example.org" }) } };
+  assert.equal(accountEligibility(mismatch, initialTime), "identity-mismatch");
+  assert.equal(providerCredentials(mismatch, initialTime), undefined);
+  assert.equal(accountEligibility(account("web@example.org", { sessionToken: "synthetic-cookie" }), initialTime), "missing-token");
+  const mixed = { ...row, credentials: { ...row.credentials, accessToken: "synthetic-oauth-access", refreshToken: "synthetic-refresh" } };
+  assert.equal(providerCredentials(mixed, initialTime).accessToken, "synthetic-oauth-access");
+  for (const status of ["invalid", "identity-mismatch", "blocked", "rate-limited", "transient-error"]) {
+    const candidate = { ...mixed, maintenance: { status, nextCheckAt: new Date(initialTime + 3600000).toISOString() } };
+    assert.equal(accountEligibility(candidate, initialTime), "eligible");
+    assert.equal(providerCredentials(candidate, initialTime).accessToken, row.credentials.webAccessToken);
+    assert.equal(providerCredentials(candidate, initialTime).refreshToken, undefined);
+  }
+});
+
+test("expired OAuth falls back to a valid web token without refreshing unrelated credentials", async context => {
+  const credentials = { accessToken: "expired-oauth", refreshToken: "synthetic-refresh",
+    expiresAt: new Date(initialTime - 1).toISOString(), webAccessToken: "synthetic-web-access" };
+  const root = await fixture(context, [account("web@example.org", credentials)]);
+  const paths = [];
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
+    paths.push(new URL(url).pathname);
+    assert.equal(init.headers.get("authorization"), `Bearer ${credentials.webAccessToken}`);
+    return catalog(["web-model"]);
+  } });
+  assert.ok((await hooks.provider.models({}, { auth }))["web-model"]);
+  assert.deepEqual(paths, ["/backend-api/codex/models"]);
+  assert.deepEqual((await readVault(root)).rows[0].credentials, credentials);
+});
+
+test("rejected web credentials rotate discovery without OAuth refresh or credential changes", async context => {
+  const rejected = { ...account("first@example.org", { accessToken: "invalid-oauth", refreshToken: "synthetic-refresh",
+    webAccessToken: "rejected-web-access" }), maintenance: { status: "invalid" } };
+  const root = await fixture(context, [rejected, account("second@example.org", { webAccessToken: "accepted-web-access" })]);
+  const tokens = [];
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
+    assert.equal(new URL(url).pathname, "/backend-api/codex/models");
+    const token = init.headers.get("authorization");
+    tokens.push(token);
+    return token === "Bearer rejected-web-access" ? new Response("private-error", { status: 401 }) : catalog(["web-model"]);
+  } });
+  assert.ok((await hooks.provider.models({}, { auth }))["web-model"]);
+  assert.deepEqual(tokens, ["Bearer rejected-web-access", "Bearer accepted-web-access"]);
+  assert.deepEqual((await readVault(root)).rows[0].credentials, rejected.credentials);
+});
+
+test("model catalogs are invalidated when the selected token changes without a vault write", async context => {
+  let now = initialTime;
+  const credentials = { accessToken: "short-oauth-access",
+    expiresAt: new Date(initialTime + 5000).toISOString(), webAccessToken: "synthetic-web-access" };
+  const root = await fixture(context, [account("web@example.org", credentials)]);
+  const tokens = [];
+  const hooks = createPoolProvider(root, { now: () => now, fetcher: async (url, init) => {
+    assert.equal(new URL(url).pathname, "/backend-api/codex/models");
+    const token = init.headers.get("authorization");
+    tokens.push(token);
+    return catalog([token === "Bearer short-oauth-access" ? "oauth-model" : "web-model"]);
+  } });
+  assert.deepEqual(Object.keys(await hooks.provider.models({}, { auth })), ["oauth-model"]);
+  now += 6000;
+  assert.deepEqual(Object.keys(await hooks.provider.models({}, { auth })), ["web-model"]);
+  assert.deepEqual(tokens, ["Bearer short-oauth-access", `Bearer ${credentials.webAccessToken}`]);
+  const options = await loader(hooks);
+  assert.notEqual((await options.fetch(`${codexBase}/responses`, request({ model: "oauth-model" }))).status, 200);
+  assert.equal(tokens.length, 2);
+});
+
+test("web generation authorization failure is never refreshed or replayed", async context => {
+  const root = await fixture(context, [account("web@example.org", { webAccessToken: "synthetic-web-access" })]);
+  const paths = [];
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async url => {
+    paths.push(new URL(url).pathname);
+    return String(url).includes("/models?") ? catalog(["web-model"]) : new Response("private-error", { status: 401 });
+  } });
+  const options = await loader(hooks);
+  assert.equal((await options.fetch(`${codexBase}/responses`, request({ model: "web-model" }))).status, 401);
   assert.deepEqual(paths, ["/backend-api/codex/models", "/backend-api/codex/responses"]);
 });

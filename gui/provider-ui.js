@@ -1,5 +1,5 @@
-export const providerLabels = { eligible: "供应商：待模型验证", "missing-token": "供应商不可用：缺少 Codex OAuth 授权",
-  expired: "供应商不可用：令牌已过期且无刷新令牌", paused: "供应商：已暂停", invalid: "供应商不可用：授权失效或身份不匹配",
+export const providerLabels = { eligible: "供应商：待模型验证", "missing-token": "供应商不可用：请先登录取得网页令牌或完成 OAuth 授权",
+  expired: "供应商不可用：令牌已过期，请重新登录或授权", paused: "供应商：已暂停", invalid: "供应商不可用：授权失效或身份不匹配",
   "identity-mismatch": "供应商不可用：令牌身份不匹配", cooldown: "供应商：暂时冷却" };
 
 export function setupProvider({ api }) {
