@@ -67,9 +67,13 @@
           <div>或拖放到这里<small>TXT · CSV · TSV · Markdown · JSON · JSONL</small></div>
         </div>
         <button id="replaceFile" type="button" hidden>用所选文件替换当前输入</button>
-        <label>粘贴或编辑内容<textarea id="emails" rows="5" autocomplete="off" spellcheck="false" placeholder="每行一个邮箱，或粘贴带表头、字段名的名单"></textarea></label>
+        <label>粘贴或编辑内容<textarea id="emails" rows="5" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="email----password----totp----access_token----refresh_token；可省略 2FA，也可保留空列"></textarea></label>
         <div id="columnChoice" hidden><p id="columnHint"></p><button id="keepEmails" type="button">只保留首列邮箱，丢弃其余列</button></div>
-        <details id="formats"><summary>查看格式示例</summary><pre>邮箱：one@example.org，two@example.org
+        <details id="formats"><summary>查看格式示例</summary><pre>email----password----totp----access_token----refresh_token
+无 2FA：email----password----access_token
+也可仅导入：邮箱----密码
+
+邮箱：one@example.org，two@example.org
 • three@example.org
 
 邮箱,分组,标签,备注
@@ -80,13 +84,14 @@ demo@example.org----备用----设计----待核对
 
 邮箱：alex@example.org | 分组：常用 | 标签：测试
 
-{"email":"demo@example.org","group":"burner"}</pre><small>选择一种格式粘贴。多列名单可用 2–4 个短横线分隔，请加表头或逐项标注字段名。仅支持邮箱、分组、标签、备注。</small></details>
+{"email":"demo@example.org","group":"burner"}</pre><small>账号资料 TXT 支持 --、--- 和 ----。可省略 2FA；访问令牌需为 JWT，刷新令牌需有 rt_ / rt- 前缀或紧邻访问令牌。重复、无法判断用途或包含分隔符的字段请改用带表头的 CSV 或 JSON。登录资料加密保存，不会自动登录或证明账号可用。</small></details>
         <label>批次标签（可选）<input id="batchTag" autocomplete="off" placeholder="给本次新增记录统一加标签，方便后续筛选"></label>
         <div id="preview" role="status"></div>
         <details id="sample" hidden><summary>核对前 5 条不重复的有效记录</summary><div id="sampleRows"></div></details>
         <details id="duplicates" hidden><summary>查看批内重复项（保留首次有效记录）</summary><div id="duplicateRows"></div></details>
         <div id="issues" hidden></div>
         <label id="skipRow" hidden><input id="skipInvalid" type="checkbox"> 仅导入有效记录，跳过错误行</label>
+        <label><input id="updateCredentials" type="checkbox"> 更新已存在账号的登录资料（仅非空字段，不改分组、标签和备注）</label>
       </div>
       <label id="destination" hidden><span id="groupLabel">分组</span><select id="target"><option value="normal">常用组</option><option value="burner">备用组</option></select></label>
       <div id="metadata" hidden>

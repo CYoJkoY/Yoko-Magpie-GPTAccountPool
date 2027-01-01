@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { startGuiServer } from "../lib/gui-service.mjs";
+import { readVault } from "../lib/pool-vault.mjs";
 
 test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process.env.TEST_DASHBOARD }, async context => {
   const { chromium } = createRequire(import.meta.url)("playwright");
@@ -222,16 +223,25 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   assert.doesNotMatch((await clean).postData(), /local only|邮箱/);
   assert.equal(await frame.locator("#list article").count(), 4);
   await click("#add");
-  await frame.locator("#emails").fill("seller@example.org--------2FA----{{TOKEN_ab12cd34}}\nother@example.org,----{{SECRET_cd56ef78}}");
-  await frame.locator("#columnChoice").waitFor();
-  assert.ok(await frame.locator("#confirm").isDisabled());
-  await frame.locator("#batchTag").fill("12月批次");
-  await click("#keepEmails");
+  const credentials = { password: "synthetic-ui-only", totp: "JBSWY3DPEHPK3PXP", accessToken: "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0In0.signature" };
+  await frame.locator("#emails").fill([
+    ["seller@example.org", credentials.password, credentials.totp, credentials.accessToken].join("-".repeat(4)),
+    ["other@example.org", credentials.password].join("-".repeat(4)),
+  ].join("\n"));
   await frame.locator("#preview").filter({ hasText: "有效 2" }).waitFor();
+  assert.match(await text("#preview"), /含登录资料 2/);
+  await click("#sample summary");
+  assert.match(await text("#sampleRows"), /密码.*2FA.*访问令牌/);
+  for (const secret of Object.values(credentials)) assert.equal((await text("#sampleRows")).includes(secret), false);
+  assert.equal(await frame.locator("#columnChoice").isHidden(), true);
+  await frame.locator("#batchTag").fill("12月批次");
   const sanitized = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/api/actions"));
   await save();
   const payload = (await sanitized).postData();
-  assert.doesNotMatch(payload, /2FA|TOKEN_ab12cd34|SECRET_cd56ef78/);
+  assert.deepEqual(JSON.parse(JSON.parse(payload).emails)[0].credentials, credentials);
+  assert.deepEqual((await readVault(root)).rows.find(row => row.email === "seller@example.org").credentials, credentials);
+  for (const secret of Object.values(credentials)) assert.equal((await text("#list")).includes(secret), false);
+  assert.match(await text("#list"), /令牌已保存 · 未校验/);
   assert.match(payload, /12月批次/);
   assert.equal(await frame.locator("#list article").count(), 6);
   await frame.locator("#search").fill("12月批次");

@@ -113,7 +113,7 @@ test("loopback service checks Host, origin, page key and fixed paths", async con
   const ping = await fetch(base + "/api/ping", { headers });
   assert.equal(ping.status, 204);
   assert.equal(await ping.text(), "");
-  for (const path of ["/app.js", "/import-format.mjs"]) {
+  for (const path of ["/app.js", "/import-format.mjs", "/account-credentials.mjs"]) {
     const module = await fetch(base + path, { headers: { origin: "null" } });
     assert.equal(module.status, 200);
     assert.match(module.headers.get("content-type"), /javascript/);
@@ -151,4 +151,24 @@ test("API validates body, persists masked accounts and exposes sanitized audit",
   const audit = await (await fetch(base + "/api/audit", { headers })).json();
   assert.deepEqual(audit[0].details, { count: 1 });
   assert.ok(!JSON.stringify(audit).includes("example.org"));
+});
+
+test("credential imports expose summaries only in HTTP responses", async context => {
+  const { base, headers } = await fixture(context);
+  const credentials = { password: "synthetic-password-private", accessToken: "synthetic-access-private", refreshToken: "rt_synthetic-private" };
+  const response = await fetch(base + "/api/actions", { method: "POST", headers, body: JSON.stringify({
+    action: "import", revision: "", group: "normal", emails: JSON.stringify({ email: "private@example.org", credentials }),
+  }) });
+  assert.equal(response.status, 200);
+  const actionText = await response.text();
+  const accounts = await (await fetch(base + "/api/accounts", { headers })).json();
+  assert.equal(accounts.accounts[0].auth.state, "unverified");
+  const auditText = await (await fetch(base + "/api/audit", { headers })).text();
+  const exported = actionText + JSON.stringify(accounts) + auditText;
+  for (const secret of Object.values(credentials)) assert.equal(exported.includes(secret), false);
+  const invalid = await fetch(base + "/api/actions", { method: "POST", headers, body: JSON.stringify({
+    action: "import", revision: accounts.revision, group: "normal", emails: JSON.stringify({ email: "invalid@example.org", totp: "synthetic-private-invalid!" }),
+  }) });
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.text()).includes("synthetic-private-invalid!"), false);
 });

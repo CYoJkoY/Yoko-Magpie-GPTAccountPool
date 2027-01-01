@@ -120,12 +120,15 @@ footer { padding: 12px 18px; border-top: 1px solid var(--line); }
 #empty p, #intro { color: var(--sub); margin: 8px 0 20px; }
 #reset { margin: auto; }
 dialog { color: inherit; width: min(470px, 94vw); padding: 24px; overflow: auto; max-height: 90vh; box-shadow: 0 16px 64px #102e2640; }
+dialog * { min-width: 0; box-sizing: border-box; }
 dialog::backdrop { background: #0f201d66; }
 dialog label { display: block; margin: 14px 0; }
 dialog :is(input, select, textarea) { display: block; margin-top: 6px; width: 100%; max-width: none; resize: vertical; }
 dialog:has(#addresses:not([hidden])) { width: min(560px, 94vw); }
 #addresses { margin-top: 16px; }
 #dropzone, #skipRow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+dialog label:has(> input[type=checkbox]) { display: flex; align-items: flex-start; gap: 10px; overflow-wrap: anywhere; }
+dialog label:has(> input[type=checkbox]) input { flex: 0 0 16px; width: 16px; min-width: 16px; margin-top: 2px; }
 #dropzone { justify-content: center; padding: 14px; border: 1px dashed var(--line); border-radius: 12px; background: var(--soft); }
 #dropzone.over { border-color: var(--accent); background: var(--tint); }
 #replaceFile { color: var(--accent); margin-top: 8px; }
@@ -138,6 +141,7 @@ dialog:has(#addresses:not([hidden])) { width: min(560px, 94vw); }
 #sampleRows > div { padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 #sampleRows small { display: block; white-space: pre-wrap; }
 #formats pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#formats small { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
 #preview { margin-top: 12px; padding: 10px 12px; background: var(--tint); color: var(--accent); border-radius: 9px; }
 #issues, #connection { color: var(--amber); }
 #issues, #duplicateRows { max-height: 110px; overflow: auto; white-space: pre-line; margin-top: 8px; }

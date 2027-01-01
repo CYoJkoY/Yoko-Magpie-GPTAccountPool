@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { accountHealth } from "../lib/account-health.mjs";
+import { credentialSummary, normalizeCredentials } from "../lib/account-credentials.mjs";
 import { appendAccountAudit, readAccountAudit } from "../lib/account-audit.mjs";
 import { mergeAccountMeta, normalizeAccountMeta } from "../lib/account-meta.mjs";
 import { createManager, InputError } from "../lib/manager.mjs";
@@ -75,7 +76,7 @@ test("malformed or unsupported fields reject the entire import without changing 
   const initial = await manager.snapshot();
   for (const sample of [
     'email,note\nname@example.org,"unfinished', 'email,邮箱\nfoo@example.org,bar@example.org',
-    'email,password\nname@example.org,unsupported', 'email,group\nname@example.org,other',
+    'email,unknown_field\nname@example.org,unsupported', 'email,group\nname@example.org,other',
     '["first@example.org",{"email":"second@example.org","disabled":true}]',
     '{"email":"name@example.org","tags":[false]}', '{"email":"first@example.org"}\ninvalid',
     'email,group\nname@example.org', JSON.stringify([{ email: "name@example.org", note: "x".repeat(241) }]),
@@ -116,6 +117,71 @@ test("dash tables, labeled fields and first-column cleanup keep only registry me
   const stored = await manager.snapshot();
   assert.equal(stored.accounts.length, 2);
   assert.doesNotMatch(JSON.stringify(stored.accounts), /----2FA|{{SECRET_ab12cd34}}|{{TOKEN_cd56ef78}}/);
+});
+
+test("headerless seller rows preserve passwords and all recognized optional columns", () => {
+  const secret = { password: "synthetic-test-only", totp: "JBSWY3DPEHPK3PXP", accessToken: "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0In0.signature", refreshToken: "rt_test-only", mailUrl: "https://mail.example.org/inbox" };
+  const separator = "-".repeat(4);
+  const result = parseBatch([
+    ["seller1@example.org", secret.password, secret.totp, secret.accessToken, secret.refreshToken, secret.mailUrl].join(separator),
+    ["seller2@example.org", secret.password].join("-".repeat(2)),
+    "# seller batch",
+    ["seller3@example.org", secret.password].join("-".repeat(3)),
+    ["seller4@example.org", secret.password, secret.totp, secret.mailUrl].join(separator),
+    ["seller5@example.org", secret.password, secret.totp, secret.refreshToken, secret.accessToken].join(separator),
+  ].join("\n"));
+  assert.deepEqual(result.records.map(row => row.email), [
+    "seller1@example.org",
+    "seller2@example.org",
+    "seller3@example.org",
+    "seller4@example.org",
+    "seller5@example.org",
+  ]);
+  assert.equal(result.credentialRows, 5);
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.records[0].credentials, secret);
+  assert.deepEqual(result.records[3].credentials, { password: secret.password, totp: secret.totp, mailUrl: secret.mailUrl });
+  assert.deepEqual(result.records[4].credentials, { password: secret.password, totp: secret.totp, accessToken: secret.accessToken, refreshToken: secret.refreshToken });
+  const ambiguous = parseBatch(["seller6@example.org", secret.password, "ambiguous-value-09"].join(separator));
+  assert.equal(ambiguous.records.length, 0);
+  assert.match(ambiguous.errors[0], /第 3 列/);
+  for (const sample of [
+    ["seller7@example.org", secret.password, secret.totp, "unknown-value"].join(separator),
+    ["seller8@example.org", secret.password, secret.totp, secret.accessToken, secret.accessToken].join(separator),
+    ["seller9@example.org", secret.password, secret.totp, secret.mailUrl, secret.mailUrl].join(separator),
+  ]) {
+    const rejected = parseBatch(sample);
+    assert.equal(rejected.records.length, 0);
+    assert.equal(rejected.errors.length, 1);
+  }
+  for (const fields of [
+    [secret.password, "", secret.accessToken, secret.refreshToken],
+    [secret.password, secret.accessToken, secret.refreshToken],
+    [secret.password, secret.mailUrl],
+  ]) {
+    const parsed = parseBatch(["optional@example.org", ...fields].join(separator));
+    assert.deepEqual(parsed.errors, []);
+    assert.equal(parsed.records[0].credentials.password, secret.password);
+    assert.equal(Object.hasOwn(parsed.records[0].credentials, "totp"), false);
+  }
+});
+
+test("100 seller records import without rejecting later source lines", async () => {
+  const manager = createManager(await root());
+  const password = "synthetic-batch-password";
+  const totp = "JBSWY3DPEHPK3PXP";
+  const emails = Array.from({ length: 100 }, (_, index) => `batch${index}@example.org----${password}----${totp}`).join("\n");
+  const preview = parseBatch(emails);
+  assert.equal(preview.records.length, 100);
+  assert.equal(preview.credentialRows, 100);
+  assert.deepEqual(preview.errors, []);
+  const result = await manager.apply({ action: "import", revision: "", emails, group: "normal" });
+  assert.equal(result.changed, 100);
+  const snapshot = await manager.snapshot();
+  assert.equal(snapshot.registeredCount, 100);
+  assert.ok(snapshot.accounts.every(account => account.auth.state === "login-required"));
+  assert.equal(JSON.stringify(snapshot).includes(password), false);
+  assert.equal(JSON.stringify(snapshot).includes(totp), false);
 });
 
 test("mixed address lists preserve source lines and never extract part of an invalid line", () => {
@@ -195,7 +261,7 @@ test("normalizes metadata without changing pause timestamps", () => {
   assert.equal(normalizeAccountMeta({ note: "x".repeat(300) }).note.length, 240);
 });
 
-test("explicit sync projects only new email and group and never modifies the source", async () => {
+test("explicit sync preserves supported credentials for new records without modifying the source", async () => {
   const path = await root();
   const manager = createManager(path);
   await register(manager, "first@example.com");
@@ -203,7 +269,7 @@ test("explicit sync projects only new email and group and never modifies the sou
   await manager.apply({ action: "meta", ids: [current.accounts[0].id], tags: "old", note: "keep", revision: current.revision });
   const { key, source } = await writeSource(path, [
     { email: "First@example.com", group: "burner" },
-    { email: "new@example.com", group: "burner", meta: { note: "private" }, other: "private" },
+    { email: "new@example.com", group: "burner", password: "synthetic-sync-password", refreshToken: "rt_synthetic-sync", meta: { note: "private" }, other: "private" },
   ]);
   const sync = async () => manager.apply({ action: "sync", revision: (await manager.snapshot()).revision });
   assert.equal((await manager.snapshot()).registeredCount, 1);
@@ -213,6 +279,8 @@ test("explicit sync projects only new email and group and never modifies the sou
   assert.equal(rows[0].meta.note, "keep");
   assert.equal(rows[0].group, "normal");
   assert.equal(rows[1].group, "burner");
+  assert.deepEqual(rows[1].credentials, { password: "synthetic-sync-password", refreshToken: "rt_synthetic-sync" });
+  assert.equal(JSON.stringify(await manager.snapshot()).includes("synthetic-sync"), false);
   assert.equal(JSON.stringify(rows).includes("private"), false);
   assert.equal(await readFile(join(path, "pool.enc.json"), "utf8"), source);
   assert.deepEqual(await readFile(join(path, "master.key")), key);
@@ -317,12 +385,90 @@ test("import encrypts emails and masks the public snapshot", async () => {
   assert.equal((await register(manager, "person@example.com")).changed, 0);
 });
 
-test("rejects credentials and malformed imports", async () => {
+test("credential validation never includes input secrets in errors", () => {
+  const normalized = normalizeCredentials({
+    password: "  synthetic password  ",
+    totp: "otpauth://totp/Example?secret=JBSWY3DPEHPK3PXP",
+    expiresAt: 1767225600,
+  });
+  assert.equal(normalized.password, "  synthetic password  ");
+  assert.equal(normalized.totp, "JBSWY3DPEHPK3PXP");
+  assert.equal(normalized.expiresAt, "2026-01-01T00:00:00.000Z");
+  for (const value of [
+    { password: "secret\nline" }, { totp: "not-a-valid-secret!" },
+    { mailUrl: "https://secret-user:secret-password@example.org" },
+    { accessToken: "secret".repeat(6000) }, { expiresAt: "secret-date" },
+    { password: "secret-one", pwd: "secret-two" }, { unknown: "secret-value" },
+  ]) {
+    assert.throws(() => normalizeCredentials(value), error => !error.message.includes("secret"));
+  }
+  assert.deepEqual(credentialSummary(null), { fields: [], state: "address-only" });
+  assert.equal(credentialSummary({ refreshToken: "rt_synthetic" }).state, "stored");
+});
+
+test("credential expiry invalidates snapshots and secrets remain encrypted", async () => {
+  const path = await root();
+  let now = Date.parse("2026-01-01T00:00:00Z");
+  const manager = createManager(path, { now: () => now });
+  const credentials = { password: "synthetic-password-private", accessToken: "synthetic-access-private",
+    refreshToken: "rt_synthetic-private", expiresAt: new Date(now + 1000).toISOString() };
+  await manager.apply({ action: "import", revision: "", group: "normal", emails: JSON.stringify({ email: "expiry@example.org", credentials }) });
+  const before = await manager.snapshot();
+  assert.equal(before.accounts[0].auth.state, "unverified");
+  now += 1000;
+  const after = await manager.snapshot();
+  assert.equal(after.accounts[0].auth.state, "expired");
+  assert.notStrictEqual(before, after);
+  const publicData = JSON.stringify([before, after, await manager.audit()]);
+  const ciphertext = await readFile(join(path, "manager.enc.json"), "utf8");
+  for (const secret of Object.values(credentials)) {
+    assert.equal(publicData.includes(secret), false);
+    assert.equal(ciphertext.includes(secret), false);
+  }
+  assert.deepEqual((await readVault(path)).rows[0].credentials, credentials);
+});
+
+test("rejects malformed imports and misplaced credential fields", async () => {
   const manager = createManager(await root());
-  for (const emails of ["", "person@example.com----password", "not-an-email", "x".repeat(501)]) {
+  for (const emails of ["", "not-an-email", "x".repeat(501), JSON.stringify({ email: "person@example.com", totp: "invalid-09" })]) {
     await assert.rejects(register(manager, emails), InputError);
   }
+  const imported = await register(manager, JSON.stringify({ email: "person@example.com", password: "synthetic-only" }));
+  assert.equal(imported.changed, 1);
+  const snapshot = await manager.snapshot();
+  assert.equal(snapshot.accounts.length, 1);
+  assert.doesNotMatch(JSON.stringify(snapshot.accounts), /synthetic-only/);
   await assert.rejects(manager.apply({ action: "import", revision: "", emails: "a@example.com", group: "normal", password: "x" }), InputError);
+});
+
+test("explicit credential updates merge only submitted non-empty fields", async () => {
+  const path = await root();
+  const manager = createManager(path);
+  await manager.apply({ action: "import", revision: "", emails: JSON.stringify({
+    email: "person@example.com", group: "burner", tags: ["kept"], note: "kept note", password: "first-password", totp: "JBSWY3DPEHPK3PXP",
+  }), group: "normal" });
+  let snapshot = await manager.snapshot();
+  await manager.apply({ action: "import", revision: snapshot.revision, emails: JSON.stringify({
+    email: "person@example.com", password: "second-password", refreshToken: "rt_second",
+  }), group: "normal" });
+  assert.deepEqual((await readVault(path)).rows[0].credentials, { password: "first-password", totp: "JBSWY3DPEHPK3PXP" });
+  snapshot = await manager.snapshot();
+  const result = await manager.apply({ action: "import", revision: snapshot.revision, updateCredentials: true, emails: JSON.stringify({
+    email: "person@example.com", password: "second-password", refreshToken: "rt_second",
+  }), group: "normal" });
+  assert.equal(result.changed, 1);
+  assert.equal(result.updated, 1);
+  const stored = (await readVault(path)).rows[0];
+  assert.deepEqual(stored.credentials, { password: "second-password", totp: "JBSWY3DPEHPK3PXP", refreshToken: "rt_second" });
+  assert.equal(stored.group, "burner");
+  assert.deepEqual(stored.meta.tags, ["kept"]);
+  assert.equal(stored.meta.note, "kept note");
+  snapshot = await manager.snapshot();
+  assert.doesNotMatch(JSON.stringify(snapshot.accounts), /first-password|second-password|rt_second|JBSWY3DPEHPK3PXP/);
+  await assert.rejects(manager.apply({ action: "import", revision: "", updateCredentials: true, emails: JSON.stringify({
+    email: "person@example.com", password: "stale-password",
+  }), group: "normal" }), error => error.status === 409);
+  assert.equal((await readVault(path)).rows[0].credentials.password, "second-password");
 });
 
 test("group, metadata, pause, resume, and guarded removal", async () => {

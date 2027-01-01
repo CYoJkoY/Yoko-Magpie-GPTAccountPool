@@ -1,4 +1,4 @@
-import { decodeFile, firstColumn, maskedEmail, maxBytes, parseBatch } from "./import-format.mjs";
+import { credentialSummary, decodeFile, firstColumn, maskedEmail, maxBytes, parseBatch } from "./import-format.mjs";
 
 const byId = id => document.getElementById(id);
 const searchIndex = new WeakMap();
@@ -33,6 +33,8 @@ function message(id, text) {
 const levels = { good: "良好", watch: "关注", risk: "风险", critical: "异常", unknown: "暂无数据", paused: "已暂停" };
 const groups = { normal: "常用组", burner: "备用组" };
 const labels = { import: "批量导入", sync: "本机同步", meta: "编辑标签与备注", tags: "批量标签", group: "调整分组", pause: "暂停管理", resume: "恢复管理", remove: "移除记录", audit: "操作记录" };
+const authLabels = { "address-only": "仅邮箱", stored: "资料已保存 · 未校验", "login-required": "资料已保存 · 待登录", unverified: "令牌已保存 · 未校验", expired: "令牌已过期" };
+const fieldLabels = { password: "密码", totp: "2FA", accessToken: "访问令牌", refreshToken: "刷新令牌", idToken: "ID 令牌", sessionToken: "会话令牌", mailUrl: "邮箱链接", accountId: "账号 ID", expiresAt: "过期时间" };
 const quotaLabels = { stale: "数据过期", error: "检查异常", blocked: "限流或冷却", unchecked: "未检查", paused: "已暂停" };
 const needsReview = row => row.quotaState === "stale" || row.quotaState === "error";
 const hasQuota = row => row.quotaState === "available" || row.quotaState === "limited";
@@ -150,6 +152,9 @@ function renderRow(row) {
   };
   const identity = element("div", "", "identity");
   identity.append(element("strong", row.email), element("small", `#${row.slot} · ${groups[row.group]}`));
+  const auth = element("small", authLabels[row.auth?.state || "address-only"]);
+  auth.title = row.auth?.fields.map(name => fieldLabels[name]).join(" · ") || "未保存登录资料";
+  identity.append(auth);
   const health = element("div", "", "health");
   const { level, score, reasons } = row.health;
   health.append(element("span", `${levels[level]}${score === null ? "" : ` · ${score}`}`, `badge ${level}`));
@@ -220,7 +225,7 @@ function render() {
   byId("empty").hidden = !!visible.length;
   const registered = snapshot.accounts.length > 0;
   byId("emptyTitle").textContent = registered ? "没有匹配的账号" : "还没有登记账号";
-  byId("emptyText").textContent = registered ? "试试其他关键词，或清空当前筛选。" : "登记邮箱，或从本机 GPTFree 号池同步已有账号。";
+  byId("emptyText").textContent = registered ? "试试其他关键词，或清空当前筛选。" : "批量导入获授权的账号资料，或从本机 GPTFree 号池同步。";
   byId("reset").hidden = !registered;
   byId("total").textContent = `共 ${matches.length} 个账号`;
   byId("page").textContent = `${page} / ${pages}`;
@@ -393,6 +398,8 @@ function showSample() {
     if (seen.has(record.email)) continue;
     seen.add(record.email);
     const line = element("div", `${maskedEmail(record.email)} · ${groups[record.group]}`);
+    const auth = credentialSummary(record.credentials);
+    if (auth.fields.length) line.append(element("small", `加密保存：${auth.fields.map(name => fieldLabels[name]).join(" · ")}`));
     if (record.tags.length) line.append(element("small", record.tags.join(" · ")));
     if (record.note) line.append(element("small", record.note));
     list.append(line);
@@ -443,7 +450,7 @@ function previewImport() {
     try {
       batch = parseBatch(text, byId("target").value, byId("batchTag").value);
       issues = batch.errors;
-      summary = `${batch.format} · 有效 ${batch.records.length - batch.duplicates}（常用 ${batch.counts.normal}，备用 ${batch.counts.burner}）· 批内重复 ${batch.duplicates} · 错误 ${issues.length}`;
+      summary = `${batch.format} · 有效 ${batch.records.length - batch.duplicates}（常用 ${batch.counts.normal}，备用 ${batch.counts.burner}）· 含登录资料 ${batch.credentialRows} · 批内重复 ${batch.duplicates} · 错误 ${issues.length}`;
     } catch (error) {
       summary = "请修改内容后再导入";
       issues = [error.message];
@@ -559,6 +566,7 @@ function resetEditor() {
   byId("sampleRows").replaceChildren();
   byId("replaceFile").hidden = true;
   byId("skipInvalid").checked = byId("formats").open = byId("confirm").disabled = false;
+  byId("updateCredentials").checked = false;
   for (const field of byId("editor").querySelectorAll("input, textarea")) field.value = "";
   byId("target").selectedIndex = 0;
   byId("tagMode").selectedIndex = 0;
@@ -567,8 +575,8 @@ function openDialog(kind, rows = []) {
   action = kind;
   targets = rows.map(row => row.id);
   const intros = {
-    import: "仅登记获授权的邮箱和资料，已有账号不会被覆盖。请勿输入密码、令牌或验证码。",
-    sync: "将读取并解密本机 GPTFree v1 号池，仅登记新邮箱和分组，不覆盖已登记内容，也不会写回原号池。确认你有权读取后再继续。",
+    import: "导入你拥有或获授权管理的账号。密码、2FA 和令牌会加密保存，列表和操作记录不显示原文。保存不等于已登录或可用。默认不覆盖已有账号。",
+    sync: "将读取并解密本机 GPTFree v1 号池，导入新账号及支持的登录资料，不覆盖已有账号，也不写回来源。确认你有权读取后再继续。",
     meta: `${rows[0]?.email} · #${rows[0]?.slot}`,
     tags: `修改选中的 ${rows.length} 条记录。忽略大小写，不改动其他标签或备注。`,
     group: `将选中的 ${rows.length} 条记录移入指定分组。仅影响管理库。`,
@@ -609,6 +617,7 @@ byId("confirm").onclick = async () => {
   if (action === "import") {
     if (!canSubmitImport()) return;
     data.emails = JSON.stringify(batch.records);
+    data.updateCredentials = byId("updateCredentials").checked;
   }
   if (["group", "import"].includes(action)) data.group = byId("target").value;
   if (action === "meta") Object.assign(data, { tags: byId("tags").value, note: byId("note").value });
@@ -623,7 +632,7 @@ byId("confirm").onclick = async () => {
     const result = await api("actions", data);
     modal.close();
     if (action === "import" || action === "sync") clearFilters();
-    message("notice", `${labels[action]}：变更 ${result.changed} 项${result.skipped ? `，跳过重复项 ${result.skipped} 条` : ""}${invalid ? `，跳过错误 ${invalid} 条` : ""}。${result.warning || ""}`);
+    message("notice", `${labels[action]}：变更 ${result.changed} 项${result.updated ? `（更新登录资料 ${result.updated} 项）` : ""}${result.skipped ? `，跳过重复项 ${result.skipped} 条` : ""}${invalid ? `，跳过错误 ${invalid} 条` : ""}。${result.warning || ""}`);
     await load();
   } catch (error) {
     message("error", error.message);
