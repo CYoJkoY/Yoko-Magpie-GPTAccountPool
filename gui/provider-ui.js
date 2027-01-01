@@ -1,5 +1,5 @@
 export const providerLabels = { eligible: "供应商：待模型验证", "missing-token": "供应商不可用：请完成 Codex OAuth 授权",
-  "web-session-only": "供应商不可用：只有网页会话，尚未取得 Codex 授权（网页生图余额不受影响）",
+  "web-session-only": "只有网页会话：网页绘图需单独检查，Codex 尚未授权",
   expired: "供应商不可用：令牌已过期，请重新登录或授权", paused: "供应商：已暂停", invalid: "供应商不可用：授权失效或身份不匹配",
   "identity-mismatch": "供应商不可用：令牌身份不匹配", cooldown: "供应商：暂时冷却" };
 
@@ -14,7 +14,7 @@ export function setupProvider({ api }) {
       synced: "本地供应商连接已同步。这不代表上游已验证，请检查模型或在聊天中验证。" };
     byId("providerStatus").textContent = states[value.state] || "供应商状态未知，请重新检查。";
     const accounts = value.accounts;
-    byId("providerAccounts").textContent = accounts ? `已保存 ${accounts.total} 个账号，其中 ${accounts.eligible} 个当前具备 Codex 调用条件。所有已登记账号均可接入供应商。` : "无法读取账号状态。";
+    byId("providerAccounts").textContent = accounts ? `已保存 ${accounts.total} 个账号：${accounts.eligible} 个具备 Codex 调用条件，${accounts.webEligible || 0} 个具备网页会话检查条件。` : "无法读取账号状态。";
     byId("providerReasons").textContent = accounts ? Object.entries(accounts.reasons).filter(([reason]) => reason !== "eligible")
       .map(([reason, count]) => `${providerLabels[reason] || reason}：${count}`).join("；") : "";
     byId("providerCheck").textContent = value.check ? value.check.ok ?

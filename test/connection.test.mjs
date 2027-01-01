@@ -68,7 +68,8 @@ test("connection is generated for every registered record and never stores accou
   const value = await connection.status();
   assert.equal(value.state, "synced");
   assert.equal(value.check, null);
-  assert.deepEqual(value.accounts, { total: 2, eligible: 1, reasons: { "missing-token": 1, eligible: 1 } });
+  assert.deepEqual(value.accounts, { total: 2, eligible: 1, webEligible: 0,
+    reasons: { "missing-token": 1, eligible: 1 }, webReasons: { "missing-web-session": 2 } });
   const snapshot = await manager.snapshot();
   assert.equal(snapshot.accounts.find(row => row.email.startsWith("ad")).provider.state, "missing-token");
   assert.equal(snapshot.accounts.find(row => row.email.startsWith("sy")).provider.state, "eligible");
@@ -217,7 +218,7 @@ test("HTTP import auto-connects a native provider, discovers Codex-only models a
   assert.equal(nativeAuth.key, poolMarker);
   assert.equal(gets, 0);
   const checked = await fetch(`${base}/api/provider/connect`, { method: "POST", headers, body: "{}" });
-  assert.equal((await checked.json()).check.modelCount, 1);
+  assert.equal((await checked.json()).check.modelCount, 2);
   assert.equal(gets, 1);
   assert.equal(posts, 0);
   const options = await hooks.auth.loader(async () => nativeAuth);
