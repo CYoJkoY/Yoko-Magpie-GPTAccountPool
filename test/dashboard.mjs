@@ -236,8 +236,8 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   await save();
   await frame.getByText("sy***@example.org").waitFor();
   await click("#providerHelp");
-  await frame.locator("#providerStatus").filter({ hasText: "官方设备码登录" }).waitFor();
-  assert.equal(await frame.locator("#connectProvider").isDisabled(), true);
+  await frame.locator("#providerStatus").filter({ hasText: "本地供应商连接已同步" }).waitFor();
+  assert.equal(await frame.locator("#connectProvider").isDisabled(), false);
   await frame.locator("#providerModal[open]").waitFor();
   if (process.env.DASHBOARD_SCREENSHOT) await page.screenshot({ path: process.env.DASHBOARD_SCREENSHOT });
   assert.equal(await frame.locator(".providerHelp").evaluate(element => element.open), false);
