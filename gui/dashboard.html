@@ -163,7 +163,7 @@ demo@example.org----备用----设计----待核对
     <h2 id="maintenanceTitle">生图额度与自动维护</h2>
     <p id="maintenanceIntro" class="dialogIntro">关闭管理页后仍可运行，但 Magpie 或独立服务必须保持运行。启用后，访问令牌仅发送至 chatgpt.com；刷新令牌仅发送至 auth.openai.com。不会自动输入密码、验证码或绕过登录验证。</p>
     <div class="quotaNotice"><strong>额度查询无需启用自动维护</strong><p>“仅查额度”使用已有访问令牌或网页会话，不调用 OAuth 续期、不清理或恢复账号。会话仅发送至 chatgpt.com，查询得到的临时令牌不落盘。官方未上报或拒绝访问时会保留原因，不会显示成 0 次。Codex / API 可用量不能换算为 ChatGPT 生图次数。</p></div>
-    <div class="quotaNotice"><strong>只有密码和 2FA 的记录尚未网页登录，不能直接查额度</strong><p>无需申请 Codex OAuth。可先在官网完成登录，再把官方会话 JSON 导入本地。</p><button type="button" id="maintenanceImportSession">补充网页登录会话</button></div>
+    <div class="quotaNotice"><strong>批量登录查询，无需 Codex OAuth</strong><p>点击下方“批量登录并查额度”，使用已保存的密码和两步验证尝试官方登录；成功后可直接查额度，无需逐个导入网页会话。首次运行会准备隔离的 Python 环境及网络依赖，需要系统已安装 Python 3.10 或更高版本。遵循已配置的环境变量和 Windows 系统代理，不扫描端口；凭据只发送至官方 HTTPS 接口，不关闭证书校验。验证码、邮件验证和风控需在官网处理，不会自动绕过或反复尝试密码。成功取得的网页令牌会单独加密保存，不改变 Codex 授权，也不清理账号。</p><button type="button" id="maintenanceImportSession">改用手动导入网页会话</button></div>
     <p id="maintenanceStatus" role="status">正在读取设置…</p>
     <section id="maintenanceTelemetry" class="dialogStack" aria-label="维护任务概览" hidden>
       <div><label for="maintenanceProgress" id="maintenanceProgressLabel">本轮进度</label><progress id="maintenanceProgress" max="1" value="0" aria-labelledby="maintenanceProgressLabel"></progress></div>
@@ -198,7 +198,7 @@ demo@example.org----备用----设计----待核对
         <p class="muted">只有服务端明确返回授权已撤销或账号已停用才累计失效次数。网络故障、限流、访问拦截、未知额度不会触发移除。隔离后再次验证有效会自动恢复；手动暂停的账号不参与维护。</p>
         <details><summary>OAuth 高级设置</summary><label>公开客户端 ID<input name="clientId" autocomplete="off" minlength="3" maxlength="120" pattern="[A-Za-z0-9_\-]+" required></label><p class="muted">必须与刷新令牌所属客户端一致。不要填写客户端密钥。</p></details>
       </fieldset>
-      <div class="actions"><button type="button" id="maintenanceQuota">仅查额度</button><button type="button" id="maintenanceRun">执行维护</button><button type="button" class="primary" id="maintenanceSave">保存设置</button></div>
+      <div class="actions"><button type="button" class="primary" id="maintenanceLoginQuota">批量登录并查额度</button><button type="button" id="maintenanceQuota">仅查已有会话</button><button type="button" id="maintenanceCancel" disabled>取消任务</button><button type="button" id="maintenanceRun">执行维护</button><button type="button" class="primary" id="maintenanceSave">保存设置</button></div>
     </form>
     <p id="maintenanceError" role="alert" hidden></p>
     <div class="actions"><button type="button" id="maintenanceReload">重读设置</button><button type="button" id="maintenanceClose">关闭</button></div>
