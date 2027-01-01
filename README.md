@@ -6,6 +6,7 @@ GPTFree Account Pool combines an encrypted account dashboard with a native Magpi
 
 - **仅查已有会话** now uses the same `curl_cffi` transport and `conversation/init` protocol as bulk login for existing access tokens. Previously this button still used the older Node HTTP path. Session-cookie-only imports retain their existing session exchange.
 - This action never submits passwords, performs OAuth refresh, or replaces credentials. Python dependencies are prepared only when an eligible access token needs querying, not for password-only or session-cookie-only records.
+- Network queries remain bounded and concurrent; vault read/modify/write operations within each maintenance instance are queued to avoid self-contention during large batches. Cross-process revision checks and locks remain in place.
 - A local production-path batch check processed 100 stored accounts: one existing token returned **5 remaining images**, while 99 accounts without logged-in sessions were skipped. No passwords or refresh tokens were attempted and credentials were unchanged. This verifies one real account, not all 100 accounts; official verification still blocks password-only login in the tested environment.
 
 ## 1.13.0 — explicit bulk web login and image quota
