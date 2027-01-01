@@ -675,7 +675,7 @@ test("maintenance API requires the page key and trusted origin and closes pendin
   const html = await (await fetch(base + "/ui")).text();
   const key = html.match(/name="page-key" content="([a-f0-9]+)"/)[1];
   const headers = { "X-GPTFree-Session": key, "Content-Type": "application/json", Origin: "null" };
-  for (const path of ["maintenance", "maintenance/settings", "maintenance/run", "maintenance/quota"]) {
+  for (const path of ["maintenance", "maintenance/settings", "maintenance/run", "maintenance/quota", "maintenance/login-quota", "maintenance/cancel"]) {
     const input = path === "maintenance" ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" };
     assert.equal((await fetch(base + "/api/" + path, input)).status, 401);
   }
@@ -688,6 +688,12 @@ test("maintenance API requires the page key and trusted origin and closes pendin
   assert.equal((await fetch(quotaURL, { method: "POST", headers, body: '{"extra":true}' })).status, 400);
   assert.equal((await fetch(quotaURL, { headers })).status, 405);
   assert.equal((await fetch(quotaURL, { method: "POST", headers, body: "{}" })).status, 202);
+  for (const action of ["login-quota", "cancel"]) {
+    const controlURL = base + "/api/maintenance/" + action;
+    assert.equal((await fetch(controlURL, { headers })).status, 405);
+    assert.equal((await fetch(controlURL, { method: "POST", headers: { ...headers, Origin: "https://example.org" }, body: "{}" })).status, 403);
+    assert.equal((await fetch(controlURL, { method: "POST", headers, body: '{"extra":true}' })).status, 400);
+  }
   let checked;
   for (let attempt = 0; attempt < 100; attempt++) {
     checked = await (await fetch(base + "/api/maintenance", { headers })).json();

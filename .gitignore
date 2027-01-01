@@ -50,3 +50,4 @@ maintenance-settings.json
 .maintenance.lock
 .maintenance-*.tmp
 *.tgz
+web-quota-python/

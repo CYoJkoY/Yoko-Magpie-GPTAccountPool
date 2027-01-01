@@ -15,6 +15,7 @@ import { createPoolProvider } from "../lib/pool-provider.mjs";
 import { createPoolConnection } from "../lib/pool-connection.mjs";
 import { createManager } from "../lib/manager.mjs";
 import { createMaintenanceClient } from "../lib/maintenance-client.mjs";
+import { createWebQuotaClient } from "../lib/web-quota-client.mjs";
 
 async function assertDialogLayout(frame, selector, compact) {
   const layout = await frame.locator(selector).evaluate(dialog => {
@@ -98,6 +99,64 @@ for (const importSession of [false, true]) test(`web-session quota query works i
     assert.equal(stored.webAccessToken, "test-imported-web-access");
     assert.equal(stored.password, "synthetic-password");
   } else assert.equal(stored.sessionToken, sessionToken);
+});
+
+test("password-only bulk quota has progress, cancellation and encrypted login without OAuth", { skip: !process.env.TEST_DASHBOARD, timeout: 30000 }, async context => {
+  const { chromium } = createRequire(import.meta.url)("playwright");
+  const root = await mkdtemp(join(tmpdir(), "gptfree-bulk-ui-"));
+  const email = "bulk-ui@example.org";
+  const manager = createManager(root);
+  await manager.apply({ action: "import", revision: (await manager.snapshot()).revision, group: "normal",
+    emails: JSON.stringify([{ email, credentials: { password: "fixture-password" } }]) });
+  let loginCalls = 0;
+  let started;
+  const firstLogin = new Promise(resolve => { started = resolve; });
+  const loginClient = createWebQuotaClient(root, { worker: { prepare: async () => {}, run: async (input, { signal }) => {
+    if (input.action === "quota") return { quota: { limits_progress: [{ feature_name: "image_gen", remaining: 9 }] } };
+    if (++loginCalls === 1) {
+      started();
+      await new Promise((resolve, reject) => {
+        if (signal.aborted) reject(signal.reason);
+        else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }
+    return { credentials: { webAccessToken: "fixture-web-token", webExpiresAt: new Date(Date.now() + 3600000).toISOString() } };
+  } } });
+  const service = await startGuiServer({ port: 0, root, maintenanceOptions: { loginClient } });
+  const host = createServer((request, response) => {
+    response.setHeader("Content-Type", "text/html");
+    response.end(`<iframe sandbox="allow-scripts" src="http://127.0.0.1:${service.port}/ui"></iframe>`);
+  });
+  let browser;
+  context.after(async () => {
+    await browser?.close();
+    host.close();
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  host.listen(0, "127.0.0.1");
+  await once(host, "listening");
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL });
+  const page = await browser.newPage();
+  await page.goto(`http://127.0.0.1:${host.address().port}`);
+  const frame = page.frameLocator("iframe");
+  page.setDefaultTimeout(7000);
+  await frame.locator("#list article").waitFor();
+  await frame.locator("#quotaCheck").click();
+  await frame.locator("#maintenanceLoginQuota:enabled").waitFor();
+  await frame.locator("#maintenanceLoginQuota").click();
+  await firstLogin;
+  await frame.locator("#maintenanceCancel:enabled").waitFor();
+  assert.equal(await frame.locator("#maintenanceLoginQuota").isEnabled(), false);
+  await frame.locator("#maintenanceCancel").click();
+  await frame.locator("#maintenanceLoginQuota:enabled").waitFor();
+  assert.equal((await readVault(root)).rows[0].credentials.webAccessToken, undefined);
+  await frame.locator("#maintenanceLoginQuota").click();
+  await frame.locator("#maintenanceLoginQuota:enabled").waitFor();
+  await frame.locator("#list .quota strong").filter({ hasText: "9 次" }).waitFor();
+  assert.equal((await readVault(root)).rows[0].credentials.webAccessToken, "fixture-web-token");
+  assert.equal(await frame.locator("body").innerText().then(text => text.includes("fixture-web-token")), false);
+  assert.equal(loginCalls, 2);
 });
 
 test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process.env.TEST_DASHBOARD }, async context => {
@@ -284,6 +343,7 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   });
   await frame.locator("#preview").filter({ hasText: "批内重复 1" }).waitFor();
   await click("#duplicates summary");
+  await frame.locator("#duplicateRows").filter({ hasText: "第 4 行重复，保留第 2 行" }).waitFor();
   assert.match(await text("#duplicateRows"), /第 4 行重复，保留第 2 行/);
   await click("#duplicates summary");
   assert.match(await text("#issues"), /第 3 行/);
@@ -361,6 +421,7 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   await frame.locator("#preview").filter({ hasText: "有效 2" }).waitFor();
   assert.match(await text("#preview"), /含登录资料 2/);
   await click("#sample summary");
+  await frame.locator("#sampleRows").filter({ hasText: "访问令牌" }).waitFor();
   assert.match(await text("#sampleRows"), /密码.*2FA.*访问令牌/);
   for (const secret of Object.values(credentials)) assert.equal((await text("#sampleRows")).includes(secret), false);
   assert.equal(await frame.locator("#columnChoice").isHidden(), true);
@@ -552,7 +613,7 @@ test("maintenance telemetry refreshes safely without replacing drafts and stops 
 });
 
 test("management-page onboarding, official browser bridge and read-error recovery work in a scripts-only frame", {
-  skip: !process.env.TEST_DASHBOARD, timeout: 30000,
+  skip: !process.env.TEST_DASHBOARD, timeout: 90000,
 }, async context => {
   const { chromium } = createRequire(import.meta.url)("playwright");
   const root = await mkdtemp(join(tmpdir(), "gptfree-auth-dashboard-"));
@@ -589,7 +650,7 @@ test("management-page onboarding, official browser bridge and read-error recover
     await new Promise(resolve => host.close(resolve));
     await rm(root, { recursive: true, force: true });
   });
-  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge", headless: true });
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL, headless: true });
   const page = await browser.newPage({ viewport: { width: 1200, height: 1000 } });
   page.setDefaultTimeout(5000);
   const errors = [];

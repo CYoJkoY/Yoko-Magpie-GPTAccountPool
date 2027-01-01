@@ -29,7 +29,10 @@ export function setupMaintenance({ api, refresh }) {
     byId("maintenanceReload").disabled = waiting;
     byId("maintenanceRun").disabled = waiting || dirty || remoteChanged || !saved?.enabled || running;
     byId("maintenanceQuota").disabled = waiting || dirty || remoteChanged || running;
-    byId("maintenanceQuota").textContent = running && lastValue?.mode === "quota" ? "正在查询…" : "仅查额度";
+    byId("maintenanceLoginQuota").disabled = waiting || dirty || remoteChanged || running;
+    byId("maintenanceLoginQuota").textContent = running && lastValue?.mode === "login-quota" ? "正在批量登录查询…" : "批量登录并查额度";
+    byId("maintenanceCancel").disabled = waiting || !running;
+    byId("maintenanceQuota").textContent = running && lastValue?.mode === "quota" ? "正在查询…" : "仅查已有会话";
     const remove = form.elements.invalidPolicy.value === "remove";
     byId("removalOptions").hidden = !remove;
     byId("removalConsent").required = remove;
@@ -40,13 +43,14 @@ export function setupMaintenance({ api, refresh }) {
     remoteChanged = value.revision !== revision;
     running = value.running;
     const summary = value.summary;
-    byId("maintenanceStatus").textContent = `${value.running ? value.mode === "quota" ? "正在查询生图额度" : "正在维护" : value.settings.enabled ? "后台维护已启用" : "后台维护未启用"}${dirty ? " · 有未保存设置" : ""}${remoteChanged ? " · 后台设置已变更，请重读后再操作" : ""}` +
+    byId("maintenanceStatus").textContent = `${value.running ? value.mode === "login-quota" ? "正在准备环境或批量登录查询" : value.mode === "quota" ? "正在查询生图额度" : "正在维护" : value.settings.enabled ? "后台维护已启用" : "后台维护未启用"}${dirty ? " · 有未保存设置" : ""}${remoteChanged ? " · 后台设置已变更，请重读后再操作" : ""}` +
       (value.error ? ` · ${value.error}` : "");
     byId("maintenanceTelemetry").hidden = !summary;
     if (summary) {
       const total = summary.total || 0;
       byId("maintenanceProgressLabel").textContent = `本轮已处理 ${summary.processed || 0} / ${total} · 跳过 ${summary.skipped || 0}`;
-      if (value.mode === "quota") byId("maintenanceProgressLabel").textContent += ` · 查得额度 ${summary.quotaKnown || 0} · 额度未知 ${summary.quotaUnknown || 0}`;
+      if (["quota", "login-quota"].includes(value.mode)) byId("maintenanceProgressLabel").textContent += ` · 查得额度 ${summary.quotaKnown || 0} · 额度未知 ${summary.quotaUnknown || 0}`;
+      if (value.mode === "login-quota") byId("maintenanceProgressLabel").textContent += ` · 本轮登录 ${summary.authenticated || 0} · 失败 ${summary.failed || 0}`;
       byId("maintenanceProgress").max = Math.max(1, total);
       byId("maintenanceProgress").value = summary.processed || 0;
       for (const field of dialog.querySelectorAll("[data-maintenance-count]")) field.textContent = summary[field.dataset.maintenanceCount] || 0;
@@ -147,13 +151,13 @@ export function setupMaintenance({ api, refresh }) {
   }
   form.onsubmit = save;
   byId("maintenanceSave").onclick = save;
-  async function runCheck(quotaOnly = false) {
+  async function runCheck(quotaOnly = false, authenticate = false) {
     if (waiting || dirty || remoteChanged || (!quotaOnly && !saved?.enabled) || running) return;
     waiting = true;
     controls();
     error("");
     try {
-      await api(quotaOnly ? "maintenance/quota" : "maintenance/run", {});
+      await api(authenticate ? "maintenance/login-quota" : quotaOnly ? "maintenance/quota" : "maintenance/run", {});
       touched = true;
       clearTimeout(timer);
       await poll(++generation);
@@ -162,6 +166,15 @@ export function setupMaintenance({ api, refresh }) {
   }
   byId("maintenanceRun").onclick = () => { void runCheck(); };
   byId("maintenanceQuota").onclick = () => { void runCheck(true); };
+  byId("maintenanceLoginQuota").onclick = () => { void runCheck(true, true); };
+  byId("maintenanceCancel").onclick = async () => {
+    if (waiting || !running) return;
+    waiting = true;
+    controls();
+    try { await api("maintenance/cancel", {}); clearTimeout(timer); await poll(++generation); }
+    catch (failure) { error(failure.message); }
+    finally { settled(); }
+  };
   byId("maintenanceReload").onclick = read;
   byId("maintenanceClose").onclick = () => { if (!waiting) dialog.close(); };
   dialog.addEventListener("cancel", event => { if (waiting) event.preventDefault(); });
