@@ -20,6 +20,7 @@
         <button id="refresh" aria-label="刷新列表" title="刷新列表" data-icon="refresh"></button>
         <button id="audit" data-icon="history">操作记录</button>
         <button id="providerHelp" data-icon="link">供应商状态</button>
+        <button id="quotaCheck" data-icon="refresh">查生图额度</button>
         <button id="maintenance" data-icon="shield">自动维护</button>
         <button id="sync" data-icon="sync">本机同步</button>
         <button id="add" class="primary" data-icon="plus" title="也可以直接拖放文件到页面">批量导入</button>
@@ -157,8 +158,9 @@ demo@example.org----备用----设计----待核对
     </div>
   </dialog>
   <dialog id="maintenanceModal" aria-labelledby="maintenanceTitle" aria-describedby="maintenanceIntro">
-    <h2 id="maintenanceTitle">自动维护</h2>
+    <h2 id="maintenanceTitle">生图额度与自动维护</h2>
     <p id="maintenanceIntro" class="dialogIntro">关闭管理页后仍可运行，但 Magpie 或独立服务必须保持运行。启用后，访问令牌仅发送至 chatgpt.com；刷新令牌仅发送至 auth.openai.com。不会自动输入密码、验证码或绕过登录验证。</p>
+    <div class="quotaNotice"><strong>额度查询无需启用自动维护</strong><p>“仅查额度”使用已有访问令牌或网页会话，不调用 OAuth 续期、不清理或恢复账号。会话仅发送至 chatgpt.com，查询得到的临时令牌不落盘。官方未上报或拒绝访问时会保留原因，不会显示成 0 次。Codex / API 可用量不能换算为 ChatGPT 生图次数。</p></div>
     <p id="maintenanceStatus" role="status">正在读取设置…</p>
     <section id="maintenanceTelemetry" class="dialogStack" aria-label="维护任务概览" hidden>
       <div><label for="maintenanceProgress" id="maintenanceProgressLabel">本轮进度</label><progress id="maintenanceProgress" max="1" value="0" aria-labelledby="maintenanceProgressLabel"></progress></div>
@@ -180,7 +182,7 @@ demo@example.org----备用----设计----待核对
         <label><input name="enabled" type="checkbox"> 启用后台账号维护</label>
         <label>检查间隔（分钟，5–1440）<input name="intervalMinutes" type="number" min="5" max="1440" required></label>
         <label><input name="refreshTokens" type="checkbox"> 使用已保存的刷新令牌进行正常 OAuth 续期</label>
-        <p class="muted">密码或会话资料无法自动重新登录。令牌失效后若不支持续期，账号会显示「需重新授权」。额度查询只读取状态，不会重置额度。</p>
+        <p class="muted">不会使用密码自动登录；有效网页会话仅用于额度查询，不代替 Codex 授权。会话过期或令牌无法续期时，请完成官方授权。查询不会重置额度。</p>
         <label>明确失效时的处理<select name="invalidPolicy"><option value="keep">仅标记，保留记录</option><option value="quarantine">暂停隔离（推荐）</option><option value="remove">先隔离，保留期后移除本地记录</option></select></label>
         <div class="maintenanceGrid">
           <label>连续确认失效次数<input name="invalidThreshold" type="number" min="2" max="20" required></label>
@@ -193,7 +195,7 @@ demo@example.org----备用----设计----待核对
         <p class="muted">只有服务端明确返回授权已撤销或账号已停用才累计失效次数。网络故障、限流、访问拦截、未知额度不会触发移除。隔离后再次验证有效会自动恢复；手动暂停的账号不参与维护。</p>
         <details><summary>OAuth 高级设置</summary><label>公开客户端 ID<input name="clientId" autocomplete="off" minlength="3" maxlength="120" pattern="[A-Za-z0-9_\-]+" required></label><p class="muted">必须与刷新令牌所属客户端一致。不要填写客户端密钥。</p></details>
       </fieldset>
-      <div class="actions"><button type="button" id="maintenanceRun">立即检查</button><button type="button" class="primary" id="maintenanceSave">保存设置</button></div>
+      <div class="actions"><button type="button" id="maintenanceQuota">仅查额度</button><button type="button" id="maintenanceRun">执行维护</button><button type="button" class="primary" id="maintenanceSave">保存设置</button></div>
     </form>
     <p id="maintenanceError" role="alert" hidden></p>
     <div class="actions"><button type="button" id="maintenanceReload">重读设置</button><button type="button" id="maintenanceClose">关闭</button></div>
