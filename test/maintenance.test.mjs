@@ -167,6 +167,66 @@ test("401 renews once; failed quota checks retain a rotated refresh token; persi
   assert.equal(calls, 3);
 });
 
+test("manual quota queries work with maintenance disabled, coalesce requests and cap concurrency", async context => {
+  const item = await fixture(context, { enabled: false, invalidPolicy: "remove" });
+  const snapshot = await item.manager.snapshot();
+  await item.manager.apply({ action: "import", revision: snapshot.revision, group: "normal", emails:
+    JSON.stringify([1, 2, 3].map(index => ({ email: `quota${index}@example.org`, credentials: { accessToken: token } }))) });
+  let active = 0, peak = 0, calls = 0;
+  const worker = createAccountMaintenance(item.root, { now: () => initialTime, client: { maintain: async (_, options) => {
+    assert.equal(options.refreshTokens, false);
+    calls++;
+    peak = Math.max(peak, ++active);
+    await delay(40);
+    active--;
+    return { status: "healthy", imageQuota: 3 };
+  } } });
+  context.after(() => worker.close());
+  await worker.run(true);
+  assert.equal(calls, 0);
+  const pending = worker.checkQuota();
+  assert.equal(worker.checkQuota(), pending);
+  await pending;
+  const status = await worker.status();
+  assert.equal(status.settings.enabled, false);
+  assert.equal(status.mode, "quota");
+  assert.equal(status.error, null);
+  assert.equal(status.summary.quotaKnown, 4);
+  assert.equal(status.summary.processed, 4);
+  assert.equal(calls, 4);
+  assert.equal(peak, 2);
+  assert.ok((await item.manager.snapshot()).accounts.every(row => row.imageQuota === 3));
+  await worker.checkQuota();
+  assert.equal(calls, 4);
+});
+
+test("manual quota queries never remove, quarantine, resume accounts or rotate refresh tokens", async context => {
+  for (const outcome of [{ status: "invalid", reason: "invalid-grant" }, { status: "healthy", imageQuota: 2 }]) {
+    const item = await fixture(context, { enabled: false, invalidPolicy: "remove", invalidThreshold: 2, removeAfterDays: 1 });
+    const saved = await readVault(item.root);
+    const quarantinedAt = "2026-11-01T00:00:00.000Z";
+    await changeVault(item.root, saved.revision, rows => {
+      rows[0].maintenance = { status: "invalid", invalidCount: 3, firstInvalidAt: quarantinedAt, quarantinedAt };
+      rows[0].meta = { ...rows[0].meta, disabled: true, disabledAt: quarantinedAt };
+      return { changed: 1 };
+    });
+    const worker = createAccountMaintenance(item.root, { now: () => initialTime, client: { maintain: async (_, options) => {
+      assert.equal(options.refreshTokens, false);
+      return outcome;
+    } } });
+    context.after(() => worker.close());
+    await worker.checkQuota();
+    const row = await item.row();
+    assert.equal(row.meta.disabled, true);
+    assert.equal(row.meta.disabledAt, quarantinedAt);
+    assert.equal(row.maintenance.quarantinedAt, quarantinedAt);
+    if (outcome.status === "invalid") assert.equal(row.maintenance.invalidCount, 3);
+    assert.equal(row.credentials.refreshToken, refreshToken);
+    assert.equal((await worker.status()).summary.removed, 0);
+    assert.equal((await worker.status()).summary.quarantined, 0);
+  }
+});
+
 test("quota endpoint failures preserve verified identity without refreshing or invalidating the account", async () => {
   for (const [httpStatus, quotaIssue] of [[401, "access-denied"], [403, "access-denied"], [429, "rate-limited"], [503, "transient-error"], [200, "not-reported"]]) {
     const requests = [];
@@ -183,10 +243,10 @@ test("quota endpoint failures preserve verified identity without refreshing or i
     assert.ok(!JSON.stringify(result).includes("synthetic-upstream-private-body"));
     if (httpStatus === 429) assert.equal(result.retryAt, new Date(initialTime + 7200000).toISOString());
   }
-  for (const payload of [{ limits_progress: [{ feature_name: "image_gen", remaining: -1 }] },
-    { limits_progress: [{ feature_name: "image_gen", remaining: "5" }] }, { limits_progress: [] }]) {
+  for (const [payload, quotaIssue] of [[{ limits_progress: [{ feature_name: "image_gen", remaining: -1 }] }, "unsupported-response"],
+    [{ limits_progress: [] }, "not-reported"]]) {
     const client = createMaintenanceClient({ fetcher: async url => response(url.endsWith("/me") ? { email } : payload) });
-    assert.equal((await client.maintain(account(), options())).quotaIssue, "not-reported");
+    assert.equal((await client.maintain(account(), options())).quotaIssue, quotaIssue);
   }
   for (const kind of ["malformed", "network", "deactivated"]) {
     const client = createMaintenanceClient({ fetcher: async url => {
@@ -513,13 +573,15 @@ test("stale dead-process leases recover and separate registries have independent
 
 test("maintenance API requires the page key and trusted origin and closes pending background work", async context => {
   const item = await fixture(context, { enabled: false });
-  const service = await startGuiServer({ port: 0, root: item.root });
+  const service = await startGuiServer({ port: 0, root: item.root, maintenanceOptions: {
+    client: { maintain: async () => ({ status: "healthy", imageQuota: 3 }) }, now: () => initialTime,
+  } });
   context.after(() => service.close());
   const base = `http://127.0.0.1:${service.port}`;
   const html = await (await fetch(base + "/ui")).text();
   const key = html.match(/name="page-key" content="([a-f0-9]+)"/)[1];
   const headers = { "X-GPTFree-Session": key, "Content-Type": "application/json", Origin: "null" };
-  for (const path of ["maintenance", "maintenance/settings", "maintenance/run"]) {
+  for (const path of ["maintenance", "maintenance/settings", "maintenance/run", "maintenance/quota"]) {
     const input = path === "maintenance" ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" };
     assert.equal((await fetch(base + "/api/" + path, input)).status, 401);
   }
@@ -527,6 +589,24 @@ test("maintenance API requires the page key and trusted origin and closes pendin
   const status = await (await fetch(base + "/api/maintenance", { headers })).json();
   assert.equal(status.settings.enabled, false);
   assert.equal((await fetch(base + "/api/maintenance/run", { method: "POST", headers, body: "{}" })).status, 400);
+  const quotaURL = base + "/api/maintenance/quota";
+  assert.equal((await fetch(quotaURL, { method: "POST", headers: { ...headers, Origin: "https://example.org" }, body: "{}" })).status, 403);
+  assert.equal((await fetch(quotaURL, { method: "POST", headers, body: '{"extra":true}' })).status, 400);
+  assert.equal((await fetch(quotaURL, { headers })).status, 405);
+  assert.equal((await fetch(quotaURL, { method: "POST", headers, body: "{}" })).status, 202);
+  let checked;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    checked = await (await fetch(base + "/api/maintenance", { headers })).json();
+    if (!checked.running) break;
+    await delay(10);
+  }
+  assert.equal(checked.settings.enabled, false);
+  assert.equal(checked.error, null);
+  assert.equal(checked.summary.quotaKnown, 1);
+  assert.equal(JSON.stringify(checked).includes(refreshToken), false);
+  const quotaModule = await fetch(base + "/image-quota.mjs", { headers: { Origin: "null" } });
+  assert.equal(quotaModule.status, 200);
+  assert.match(await quotaModule.text(), /parseImageQuota/);
   const saved = await fetch(base + "/api/maintenance/settings", { method: "POST", headers,
     body: JSON.stringify({ revision: status.revision, settings: { ...status.settings, intervalMinutes: 10 } }) });
   assert.equal(saved.status, 200);

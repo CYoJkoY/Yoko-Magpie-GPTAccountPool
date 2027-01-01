@@ -129,6 +129,14 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
     }
   }
   await click("#closeProvider");
+  const quotaQuery = page.waitForResponse(response => response.url().endsWith("/api/maintenance/quota"));
+  await click("#quotaCheck");
+  assert.equal((await quotaQuery).status(), 202);
+  await frame.locator("#maintenanceStatus").filter({ hasText: "后台维护未启用" }).waitFor();
+  assert.equal(await frame.locator('[name="enabled"]').isChecked(), false);
+  assert.equal(await frame.locator("#maintenanceRun").isEnabled(), false);
+  assert.equal(await frame.locator("#maintenanceQuota").isEnabled(), true);
+  await click("#maintenanceClose");
   await page.emulateMedia({ colorScheme: "light" });
   await page.setViewportSize({ width: 1220, height: 900 });
   const unchanged = page.waitForResponse(response => response.url().includes("/api/accounts?since="));
@@ -418,7 +426,7 @@ test("maintenance telemetry refreshes safely without replacing drafts and stops 
   const frame = page.frameLocator("iframe");
   await frame.locator("#list article").waitFor();
   assert.match(await frame.locator("#list").textContent(), /额度未知/);
-  assert.match(await frame.locator("#list").textContent(), /额度接口拒绝访问，不等于登录失效/);
+  assert.match(await frame.locator("#list").textContent(), /官方拒绝额度查询/);
   assert.doesNotMatch(await frame.locator("#list").textContent(), /0 次/);
   await frame.locator("#maintenance").click();
   await frame.locator("#maintenanceForm").waitFor();

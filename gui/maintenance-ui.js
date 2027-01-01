@@ -28,6 +28,8 @@ export function setupMaintenance({ api, refresh }) {
     byId("maintenanceSave").disabled = waiting;
     byId("maintenanceReload").disabled = waiting;
     byId("maintenanceRun").disabled = waiting || dirty || remoteChanged || !saved?.enabled || running;
+    byId("maintenanceQuota").disabled = waiting || dirty || remoteChanged || running;
+    byId("maintenanceQuota").textContent = running && lastValue?.mode === "quota" ? "正在查询…" : "仅查额度";
     const remove = form.elements.invalidPolicy.value === "remove";
     byId("removalOptions").hidden = !remove;
     byId("removalConsent").required = remove;
@@ -38,12 +40,13 @@ export function setupMaintenance({ api, refresh }) {
     remoteChanged = value.revision !== revision;
     running = value.running;
     const summary = value.summary;
-    byId("maintenanceStatus").textContent = `${value.running ? "正在维护" : value.settings.enabled ? "后台维护已启用" : "后台维护未启用"}${dirty ? " · 有未保存设置" : ""}${remoteChanged ? " · 后台设置已变更，请重读后再操作" : ""}` +
+    byId("maintenanceStatus").textContent = `${value.running ? value.mode === "quota" ? "正在查询生图额度" : "正在维护" : value.settings.enabled ? "后台维护已启用" : "后台维护未启用"}${dirty ? " · 有未保存设置" : ""}${remoteChanged ? " · 后台设置已变更，请重读后再操作" : ""}` +
       (value.error ? ` · ${value.error}` : "");
     byId("maintenanceTelemetry").hidden = !summary;
     if (summary) {
       const total = summary.total || 0;
       byId("maintenanceProgressLabel").textContent = `本轮已处理 ${summary.processed || 0} / ${total} · 跳过 ${summary.skipped || 0}`;
+      if (value.mode === "quota") byId("maintenanceProgressLabel").textContent += ` · 查得额度 ${summary.quotaKnown || 0} · 额度未知 ${summary.quotaUnknown || 0}`;
       byId("maintenanceProgress").max = Math.max(1, total);
       byId("maintenanceProgress").value = summary.processed || 0;
       for (const field of dialog.querySelectorAll("[data-maintenance-count]")) field.textContent = summary[field.dataset.maintenanceCount] || 0;
@@ -100,17 +103,21 @@ export function setupMaintenance({ api, refresh }) {
       form.elements.namedItem("enabled").focus({ preventScroll: true });
       dialog.scrollTop = 0;
       schedule(request, value.running ? 2000 : 10000);
+      return true;
     } catch (failure) { if (request === generation) error(failure.message); }
     finally { if (request === generation) settled(); }
   }
-  byId("maintenance").onclick = () => {
+  async function openDialog(query = false) {
     dialog.showModal();
     form.hidden = true;
     byId("maintenanceTelemetry").hidden = true;
     byId("maintenanceSchedule").textContent = "";
     byId("maintenanceStatus").textContent = "正在读取设置…";
-    read();
-  };
+    const loaded = await read();
+    if (query && loaded && dialog.open) await runCheck(true);
+  }
+  byId("maintenance").onclick = () => { void openDialog(); };
+  byId("quotaCheck").onclick = () => { void openDialog(true); };
   form.oninput = () => { dirty = true; if (lastValue) showStatus(lastValue); else controls(); };
   form.onchange = form.oninput;
   async function save(event) {
@@ -139,19 +146,21 @@ export function setupMaintenance({ api, refresh }) {
   }
   form.onsubmit = save;
   byId("maintenanceSave").onclick = save;
-  byId("maintenanceRun").onclick = async () => {
-    if (waiting || dirty || remoteChanged || !saved?.enabled || running) return;
+  async function runCheck(quotaOnly = false) {
+    if (waiting || dirty || remoteChanged || (!quotaOnly && !saved?.enabled) || running) return;
     waiting = true;
     controls();
     error("");
     try {
-      await api("maintenance/run", {});
+      await api(quotaOnly ? "maintenance/quota" : "maintenance/run", {});
       touched = true;
       clearTimeout(timer);
       await poll(++generation);
     } catch (failure) { error(failure.message + " 请检查任务状态，不要重复提交。"); }
     finally { settled(); }
-  };
+  }
+  byId("maintenanceRun").onclick = () => { void runCheck(); };
+  byId("maintenanceQuota").onclick = () => { void runCheck(true); };
   byId("maintenanceReload").onclick = read;
   byId("maintenanceClose").onclick = () => { if (!waiting) dialog.close(); };
   dialog.addEventListener("cancel", event => { if (waiting) event.preventDefault(); });
