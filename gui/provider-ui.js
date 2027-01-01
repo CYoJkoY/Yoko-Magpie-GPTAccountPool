@@ -1,4 +1,5 @@
-export const providerLabels = { eligible: "供应商：待模型验证", "missing-token": "供应商不可用：请先登录取得网页令牌或完成 OAuth 授权",
+export const providerLabels = { eligible: "供应商：待模型验证", "missing-token": "供应商不可用：请完成 Codex OAuth 授权",
+  "web-session-only": "供应商不可用：只有网页会话，尚未取得 Codex 授权（网页生图余额不受影响）",
   expired: "供应商不可用：令牌已过期，请重新登录或授权", paused: "供应商：已暂停", invalid: "供应商不可用：授权失效或身份不匹配",
   "identity-mismatch": "供应商不可用：令牌身份不匹配", cooldown: "供应商：暂时冷却" };
 
