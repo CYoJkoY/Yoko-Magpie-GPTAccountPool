@@ -108,11 +108,34 @@ test("unknown quota, mismatched identity, absent credentials and transient error
   const unknown = await client.maintain(account(), options());
   assert.equal(unknown.status, "quota-unknown");
   assert.equal(unknown.imageQuota, undefined);
-  assert.equal((await client.maintain(account({ password: "synthetic" }), options())).status, "reauth-required");
+  let requests = 0;
+  const loginRequired = createMaintenanceClient({ fetcher: async () => { requests++; throw new Error("unexpected request"); } });
+  assert.equal((await loginRequired.maintain(account({ password: "synthetic-password", totp: "JBSWY3DPEHPK3PXP" }), options())).status, "login-required");
+  assert.equal(requests, 0);
   const mismatch = createMaintenanceClient({ fetcher: async () => response({ email: "different@example.org" }) });
   assert.equal((await mismatch.maintain(account(), options())).status, "identity-mismatch");
   const invalid = createMaintenanceClient({ fetcher: async () => response({ error: "invalid_grant" }, 400) });
   assert.equal((await invalid.maintain(account({ refreshToken }), options())).status, "invalid");
+});
+
+test("password and 2FA records are classified once without repeated network checks", async context => {
+  const item = await fixture(context);
+  const current = await readVault(item.root);
+  await changeVault(item.root, current.revision, rows => {
+    rows[0].credentials = { password: "synthetic-password", totp: "JBSWY3DPEHPK3PXP" };
+    return { changed: 1 };
+  });
+  let calls = 0;
+  const worker = createAccountMaintenance(item.root, { now: () => initialTime,
+    client: createMaintenanceClient({ fetcher: async () => { calls++; throw new Error("unexpected request"); } }) });
+  context.after(() => worker.close());
+  const status = await worker.status();
+  await worker.saveSettings({ revision: status.revision, settings: { ...status.settings, enabled: true } });
+  await worker.run();
+  assert.equal((await readVault(item.root)).rows[0].maintenance.status, "login-required");
+  await worker.run();
+  assert.equal(calls, 0);
+  assert.equal((await worker.status()).summary.skipped, 1);
 });
 
 test("bounded response bodies, unsafe redirects, timeouts and aborts are handled without leaking upstream data", async () => {
