@@ -13,6 +13,8 @@ import { changeVault, readVault } from "../lib/pool-vault.mjs";
 import { maintenanceDefaults } from "../lib/account-maintenance.mjs";
 import { createPoolProvider } from "../lib/pool-provider.mjs";
 import { createPoolConnection } from "../lib/pool-connection.mjs";
+import { createManager } from "../lib/manager.mjs";
+import { createMaintenanceClient } from "../lib/maintenance-client.mjs";
 
 async function assertDialogLayout(frame, selector, compact) {
   const layout = await frame.locator(selector).evaluate(dialog => {
@@ -33,6 +35,53 @@ async function assertDialogLayout(frame, selector, compact) {
     }
   }
 }
+
+test("web-session quota query works in the dashboard without Codex OAuth authorization", { skip: !process.env.TEST_DASHBOARD }, async context => {
+  const { chromium } = createRequire(import.meta.url)("playwright");
+  const root = await mkdtemp(join(tmpdir(), "gptfree-web-quota-"));
+  const email = "web-quota@example.org";
+  const sessionToken = "test-web-session";
+  const manager = createManager(root);
+  await manager.apply({ action: "import", revision: (await manager.snapshot()).revision, group: "normal",
+    emails: JSON.stringify([{ email, credentials: { sessionToken } }]) });
+  const client = createMaintenanceClient({ fetcher: async url => {
+    if (url.endsWith("/api/auth/session")) return Response.json({ accessToken: "test-web-access", user: { email } });
+    assert.ok(url.endsWith("/conversation/init"));
+    return Response.json({ limits_progress: [{ feature_name: "image_gen", remaining: 7 }] });
+  } });
+  const service = await startGuiServer({ port: 0, root, maintenanceOptions: { client } });
+  const host = createServer((request, response) => {
+    response.setHeader("Content-Type", "text/html");
+    response.end(`<iframe sandbox="allow-scripts" src="http://127.0.0.1:${service.port}/ui"></iframe>`);
+  });
+  let browser;
+  context.after(async () => {
+    await browser?.close();
+    host.close();
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  host.listen(0, "127.0.0.1");
+  await once(host, "listening");
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL });
+  const page = await browser.newPage();
+  await page.goto(`http://127.0.0.1:${host.address().port}`);
+  const frame = page.frameLocator("iframe");
+  await frame.locator("#list article").waitFor();
+  assert.match(await frame.locator("#list").textContent(), /可使用已保存的 ChatGPT 网页会话查询，无需 Codex OAuth 授权/);
+  assert.doesNotMatch(await frame.locator("#list").textContent(), /缺少官方授权，尚无法查询余额/);
+  await frame.locator("#quotaCheck").click();
+  await frame.locator("#maintenanceQuota:enabled").waitFor();
+  await frame.locator("#list .quota strong").filter({ hasText: "7 次" }).waitFor();
+  await frame.locator("#maintenanceClose").click();
+  const snapshot = await manager.snapshot();
+  assert.equal(snapshot.accounts[0].auth.status, "authorization-required");
+  assert.equal(snapshot.accounts[0].imageQuota, 7);
+  assert.match(await frame.locator("#list").textContent(), /待 Codex OAuth 授权/);
+  assert.doesNotMatch(await frame.locator("#list").textContent(), /缺少官方授权，尚无法查询余额/);
+  assert.equal((await readVault(root)).rows[0].credentials.accessToken, undefined);
+  assert.equal((await readVault(root)).rows[0].credentials.sessionToken, sessionToken);
+});
 
 test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process.env.TEST_DASHBOARD }, async context => {
   const { chromium } = createRequire(import.meta.url)("playwright");

@@ -2,6 +2,13 @@
 
 GPTFree Account Pool combines an encrypted account dashboard with a native Magpie provider. Manage authorized account credentials, discover available Codex models, and send Responses requests directly from Magpie. Background maintenance is optional. **Source pool files are never modified.** Provider requests and enabled maintenance contact the account service; token refresh can rotate credentials.
 
+## 1.12.3 — query quota without Codex OAuth
+
+- ChatGPT web image-quota queries do **not** require Codex OAuth authorization. The Codex authorization badge only describes provider access, not whether web quota can be queried.
+- When an existing authorized web session returns a matching user email, query its image quota directly without requiring the separate `/backend-api/me` endpoint. Sessions without a user email still use the identity check; mismatched accounts and expired sessions remain rejected.
+- Quota rows now describe the available web-session or access-token query path instead of claiming that missing Codex authorization prevents quota checks. A saved password or an unrelated browser login alone is not a usable web credential; import the account's valid authorized session or access token through credential import, never through chat or issues.
+- Completed quota tasks refresh the account list immediately, including while the maintenance dialog remains open.
+
 ## 1.12.2 — image quota fixes
 
 - Click **查生图额度** to query once without enabling automatic maintenance. **仅查额度** never rotates OAuth refresh tokens, removes, quarantines, or resumes accounts. Queries honor cooldowns and `Retry-After`; repeated clicks share the active task.
