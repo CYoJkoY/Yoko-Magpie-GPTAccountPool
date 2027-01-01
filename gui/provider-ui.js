@@ -8,7 +8,7 @@ export function setupProvider({ api }) {
 
   function display(value) {
     const states = { unavailable: "此页面未连接 Magpie 插件宿主。请在 Magpie 中加载插件后打开管理页。",
-      empty: "没有具备调用授权的启用账号。仅导入成功不代表已取得 Codex 调用权限。",
+      empty: "尚无可调用账号。请到 Magpie 供应商的登录选项选择「官方设备码登录并加入号池（首次使用）」，在官方页面完成授权；仅导入邮箱和密码不能直接调用。",
       pending: "账号已保存，尚未同步供应商连接。", error: value.error || "供应商连接同步失败。",
       synced: "本地供应商连接已同步。这不代表上游已验证，请检查模型或在聊天中验证。" };
     byId("providerStatus").textContent = states[value.state] || "供应商状态未知，请重新检查。";

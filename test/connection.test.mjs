@@ -93,13 +93,19 @@ test("background auth writes retain initialization scope, not a different accoun
 test("failed auth synchronization retries without losing the imported registry or leaking errors", async context => {
   const { connection, add, manager } = await fixture(context, { retryDelays: [10, 20] });
   let writes = 0;
+  let releaseRetry;
+  const retryGate = new Promise(resolve => { releaseRetry = resolve; });
+  context.after(() => releaseRetry());
   connection.attach({ client: { auth: { set: async () => {
     if (++writes === 1) throw new Error("synthetic-secret");
+    await retryGate;
   } } } });
+  await connection.sync();
   await add();
   await connection.sync();
   assert.equal((await connection.status()).state, "error");
   assert.equal(JSON.stringify(await connection.status()).includes("synthetic-secret"), false);
+  releaseRetry();
   for (let attempt = 0; attempt < 50 && (await connection.status()).state !== "synced"; attempt++) await delay(10);
   assert.equal((await connection.status()).state, "synced");
   assert.equal((await manager.snapshot()).accounts.length, 1);

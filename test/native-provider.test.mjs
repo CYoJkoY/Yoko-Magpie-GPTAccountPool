@@ -9,11 +9,12 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { codexBase, poolMarker, providerID } from "../lib/provider-config.mjs";
+import { readVault } from "../lib/pool-vault.mjs";
 
 const runtime = process.env.TEST_HOST_RUNTIME;
 const hostPath = process.env.TEST_MAGPIE_HOST;
 
-test("native Magpie host auto-connects the imported pool and performs model discovery and generation without manual auth", {
+test("native Magpie host supports imports, official authorization, cancellation, errors, persisted reload and generation", {
   skip: !runtime || !hostPath, timeout: 30000,
 }, async context => {
   const root = await mkdtemp(join(tmpdir(), "gptfree-native-connect-"));
@@ -34,8 +35,17 @@ test("native Magpie host auto-connects the imported pool and performs model disc
   const port = blocker.address().port;
   const wrapper = join(root, "mock-native.mjs");
   await writeFile(wrapper, `
+let starts = 0;
+const jwt = payload => 'synthetic.' + Buffer.from(JSON.stringify(payload)).toString('base64url') + '.synthetic';
 globalThis.fetch = async (input, init) => {
   const url = String(input);
+  if (url === 'https://auth.openai.com/api/accounts/deviceauth/usercode') {
+    if (++starts === 3) return new Response('synthetic-upstream-secret', { status: 404 });
+    return Response.json({ device_auth_id: 'synthetic-device', user_code: 'ABCD-EFGH', interval: 1 });
+  }
+  if (url === 'https://auth.openai.com/api/accounts/deviceauth/token') return Response.json({ authorization_code: 'synthetic-code', code_verifier: 'a'.repeat(43) });
+  if (url === 'https://auth.openai.com/oauth/token') return Response.json({ access_token: 'synthetic-access', refresh_token: 'synthetic-rotation', expires_in: 3600,
+    id_token: jwt({ email: 'synthetic@example.org', email_verified: true, 'https://api.openai.com/auth': { chatgpt_account_id: 'synthetic-account' } }) });
   if (new Headers(init?.headers).get("authorization") !== "Bearer synthetic-access") throw new Error("Incorrect synthetic authorization");
   if (url.startsWith(${JSON.stringify(`${codexBase}/models?`)})) return Response.json({ models: [{ slug: "synthetic-codex", supported_in_api: false, visibility: "list", context_window: 128000, input_modalities: ["text"] }] });
   if (url === ${JSON.stringify(`${codexBase}/responses`)}) return new Response('data: {"type":"response.completed","response":{"id":"synthetic-response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Synthetic native reply"}]}]}}\\n\\n', { headers: { "Content-Type": "text/event-stream" } });
@@ -43,22 +53,25 @@ globalThis.fetch = async (input, init) => {
 };
 await import(${JSON.stringify(pathToFileURL(resolve(hostPath)).href)});
 `, { flag: "wx" });
-  child = spawn(runtime, [wrapper], { env: { ...process.env, MAGPIE_GPTFREE_HOME: root }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   const waiting = new Map();
   let sequence = 0;
-  lines = createInterface({ input: child.stdout });
-  lines.on("line", line => {
-    let message;
-    try { message = JSON.parse(line); } catch { return; }
-    const item = waiting.get(message.id);
-    if (!item) return;
-    if (message.event) { item.events.push(message); return; }
-    waiting.delete(message.id);
-    clearTimeout(item.timer);
-    if (message.error) item.reject(new Error(JSON.stringify(message.error)));
-    else item.resolve({ result: message.result, events: item.events });
-  });
-  child.stderr.resume();
+  function startHost() {
+    child = spawn(runtime, [wrapper], { env: { ...process.env, MAGPIE_GPTFREE_HOME: root }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    lines = createInterface({ input: child.stdout });
+    lines.on("line", line => {
+      let message;
+      try { message = JSON.parse(line); } catch { return; }
+      const item = waiting.get(message.id);
+      if (!item) return;
+      if (message.event) { item.events.push(message); return; }
+      waiting.delete(message.id);
+      clearTimeout(item.timer);
+      if (message.error) item.reject(new Error(JSON.stringify(message.error)));
+      else item.resolve({ result: message.result, events: item.events });
+    });
+    child.stderr.resume();
+  }
+  startHost();
   const rpc = (method, params) => new Promise((resolveRPC, reject) => {
     const id = ++sequence;
     const timer = setTimeout(() => {
@@ -103,4 +116,47 @@ await import(${JSON.stringify(pathToFileURL(resolve(hostPath)).href)});
   assert.equal(reply.events.find(event => event.event === "head").status, 200);
   const payload = reply.events.filter(event => event.event === "chunk").map(event => Buffer.from(event.data, "base64").toString("utf8")).join("");
   assert.equal(JSON.parse(payload).output[0].content[0].text, "Synthetic native reply");
+
+  const before = await readVault(root);
+  const cancelled = (await rpc("authorize", { provider: providerID, method: 0, account: "new" })).result;
+  assert.equal(cancelled.ok, true);
+  assert.equal(cancelled.url, "https://auth.openai.com/codex/device");
+  assert.equal(cancelled.method, "auto");
+  assert.match(cancelled.instructions, /ABCD-EFGH/);
+  await rpc("cancelAuthorization", { session: cancelled.session });
+  await assert.rejects(rpc("callback", { session: cancelled.session }), /no such sign-in/);
+  assert.equal((await readVault(root)).revision, before.revision);
+
+  const authorization = (await rpc("authorize", { provider: providerID, method: 0, account: "new" })).result;
+  assert.equal(authorization.ok, true);
+  const completed = (await rpc("callback", { session: authorization.session })).result;
+  assert.equal(completed.ok, true);
+  const authorized = await readVault(root);
+  assert.equal(authorized.rows.length, 1);
+  assert.equal(authorized.rows[0].credentials.refreshToken, "synthetic-rotation");
+  assert.equal(authorized.rows[0].credentials.accountId, "synthetic-account");
+  const publicStorage = await readFile(authPath, "utf8");
+  const ciphertext = await readFile(join(root, "manager.enc.json"), "utf8");
+  const audit = await readFile(join(root, "account-audit.jsonl"), "utf8");
+  for (const secret of ["synthetic-access", "synthetic-rotation", "ABCD-EFGH", "synthetic@example.org"]) {
+    assert.equal(publicStorage.includes(secret), false);
+    assert.equal(ciphertext.includes(secret), false);
+    assert.equal(audit.includes(secret), false);
+  }
+  const denied = (await rpc("authorize", { provider: providerID, method: 0, account: "new" })).result;
+  assert.equal(denied.ok, false);
+  assert.match(denied.error, /设备码/);
+  assert.equal(denied.error.includes("synthetic-upstream-secret"), false);
+  assert.equal((await readVault(root)).revision, authorized.revision);
+
+  const exited = once(child, "exit");
+  child.kill();
+  await exited;
+  lines.close();
+  startHost();
+  await rpc("init", parameters);
+  const restored = (await rpc("providers", {})).result.find(value => value.id === providerID);
+  assert.equal(restored.signedIn, true);
+  assert.ok(restored.models.some(value => value.id === "synthetic-codex"));
+  assert.equal((await readVault(root)).revision, authorized.revision);
 });

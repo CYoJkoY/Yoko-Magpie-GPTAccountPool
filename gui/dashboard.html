@@ -69,7 +69,8 @@
     <div class="actions"><button id="reloadProvider" type="button">重读状态</button><button id="connectProvider" type="button" class="primary" disabled>重新接入并检查模型</button><button id="closeProvider" type="button">关闭</button></div>
     <details class="providerHelp"><summary>使用步骤与兼容范围</summary>
     <ol class="providerSteps">
-      <li>在本页导入有效的 Codex OAuth 访问令牌或刷新令牌，并确保账号没有暂停或失效。</li>
+      <li>首次使用请到 Magpie 供应商的登录选项选择<strong>官方设备码登录并加入号池（首次使用）</strong>，只在 <strong>auth.openai.com/codex/device</strong> 输入 Magpie 显示的设备码并完成授权。也可在本页导入已有的有效 Codex OAuth 令牌。</li>
+      <li>授权结果按实际登录邮箱加密保存。同邮箱已有记录会更新授权，不同邮箱会新增，暂停的账号不会自动启用。网页密码或网页登录成功本身不等于具备 Codex 权限。</li>
       <li>插件启动及账号变更后，会自动同步 <strong>GPTFree 账号池</strong> 的本地连接，不需要为每个账号再添加一个供应商。</li>
       <li>点击上方<strong>重新接入并检查模型</strong>，或到 Magpie 的<strong>设置 → 供应商</strong>检查模型列表。手动断开后可在这里重新接入。</li>
       <li>在聊天中选择此供应商返回的模型。若刚更新插件仍未出现供应商，请重新加载插件或重启 Magpie。</li>

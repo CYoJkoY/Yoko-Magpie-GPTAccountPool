@@ -52,8 +52,10 @@ test("native hooks register a distinct provider, preserve overrides and connect 
   await hooks.config(config);
   assert.equal(config.provider[providerID].name, "Personal label");
   assert.equal(hooks.auth.provider, hooks.provider.id);
-  assert.equal(hooks.auth.methods[0].keyless, true);
-  assert.deepEqual(await hooks.auth.methods[0].authorize(), { type: "success", key: poolMarker });
+  assert.equal(hooks.auth.methods[0].type, "oauth");
+  const existingPool = hooks.auth.methods.find(method => method.type === "api");
+  assert.equal(existingPool.keyless, true);
+  assert.deepEqual(await existingPool.authorize(), { type: "success", key: poolMarker });
   assert.deepEqual(await hooks.auth.loader(async () => ({ type: "api", key: "unrelated" })), {});
   assert.deepEqual(await hooks.provider.models({}, { auth: { type: "api", key: "unrelated" } }), {});
   assert.equal(JSON.stringify(await loader(hooks)).includes("synthetic-access"), false);
@@ -66,7 +68,7 @@ test("password-only, expired, paused and explicitly invalid accounts cannot acti
     account("expired@example.org", { accessToken: "old", expiresAt: "2020-01-01T00:00:00Z" })];
   const root = await fixture(context, rows);
   const hooks = createPoolProvider(root, { now: () => initialTime });
-  const result = await hooks.auth.methods[0].authorize();
+  const result = await hooks.auth.methods.find(method => method.type === "api").authorize();
   assert.equal(result.type, "failed");
   assert.equal(JSON.stringify(result).includes("synthetic-password"), false);
   assert.equal(accountEligibility(account("tokens@example.org", { sessionToken: "web-only" }), initialTime), "missing-token");
