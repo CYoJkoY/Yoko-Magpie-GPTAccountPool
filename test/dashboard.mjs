@@ -13,7 +13,8 @@ import { readVault } from "../lib/pool-vault.mjs";
 test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process.env.TEST_DASHBOARD }, async context => {
   const { chromium } = createRequire(import.meta.url)("playwright");
   const root = await mkdtemp(join(tmpdir(), "gptfree-dashboard-"));
-  let service = await startGuiServer({ port: 0, root });
+  const maintenanceOptions = { client: { maintain: async () => ({ status: "healthy", imageQuota: 2 }) } };
+  let service = await startGuiServer({ port: 0, root, maintenanceOptions });
   const entry = await readFile(new URL("../gui/entry.html", import.meta.url));
   const script = await readFile(new URL("../gui/entry.js", import.meta.url));
   const host = createServer((request, response) => {
@@ -125,7 +126,7 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   await click("#list article:first-child .edit");
   await frame.locator("#note").fill("unsaved draft");
   await service.close();
-  service = await startGuiServer({ port: service.port, root });
+  service = await startGuiServer({ port: service.port, root, maintenanceOptions });
   await click("#confirm");
   await frame.locator("#error").filter({ hasText: /未提交/ }).waitFor();
   assert.equal(await frame.locator("#note").inputValue(), "unsaved draft");
@@ -137,7 +138,7 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   assert.match(await text("#list"), /preserved/);
   assert.doesNotMatch(await text("#list"), /unsaved draft/);
   await service.close();
-  service = await startGuiServer({ port: service.port, root });
+  service = await startGuiServer({ port: service.port, root, maintenanceOptions });
   const reconnected = page.waitForResponse(response => response.url().endsWith("/api/accounts") && response.ok());
   await click("#refresh");
   await reconnected;
@@ -247,5 +248,42 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   await frame.locator("#search").fill("12月批次");
   assert.equal(await frame.locator("#list article").count(), 2);
   await frame.locator("#search").fill("");
+  assert.deepEqual(errors, []);
+  await click("#maintenance");
+  await page.clock.resume();
+  await frame.locator("#maintenanceForm").waitFor();
+  assert.equal(await frame.locator('[name="enabled"]').isChecked(), false);
+  assert.equal(await frame.locator("#maintenanceRun").isDisabled(), true);
+  await frame.locator('[name="enabled"]').check();
+  await frame.locator('[name="invalidPolicy"]').selectOption("remove");
+  assert.equal(await frame.locator("#removalConsent").evaluate(element => element.required), true);
+  assert.equal(await frame.locator("#maintenanceForm").evaluate(element => element.checkValidity()), false);
+  await frame.locator('[name="invalidPolicy"]').selectOption("quarantine");
+  assert.equal(await frame.locator("#maintenanceForm").evaluate(element => element.checkValidity()), true,
+    JSON.stringify(await frame.locator("#maintenanceForm").evaluate(element => [...element.elements].filter(field => !field.validity.valid).map(field => ({ name: field.name, value: field.value, reason: field.validationMessage })))));
+  const savedSettings = page.waitForResponse(response => response.url().endsWith("/api/maintenance/settings"));
+  await click("#maintenanceSave");
+  assert.equal((await savedSettings).status(), 200);
+  await frame.locator("#maintenanceRun:enabled").waitFor();
+  const run = page.waitForResponse(response => response.url().endsWith("/api/maintenance/run"));
+  await click("#maintenanceRun");
+  assert.equal((await run).status(), 202);
+  await frame.locator("#maintenanceFields:enabled").waitFor();
+  await frame.locator("#maintenanceStatus").filter({ hasText: "后台维护已启用" }).waitFor();
+  assert.match(await text("#maintenanceStatus"), /后台维护已启用/);
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    for (const width of [320, 640, 1200]) {
+      await page.locator("iframe").evaluate((element, pixels) => { element.width = pixels; }, width);
+      assert.ok(await frame.locator("#maintenanceModal").evaluate(element => element.scrollWidth <= element.clientWidth), `maintenance overflow at ${width}px ${scheme}`);
+    }
+  }
+  if (process.env.QA_MAINTENANCE_SCREENSHOT) await page.screenshot({ path: process.env.QA_MAINTENANCE_SCREENSHOT });
+  await frame.locator('[name="enabled"]').uncheck();
+  const disabledSettings = page.waitForResponse(response => response.url().endsWith("/api/maintenance/settings"));
+  await click("#maintenanceSave");
+  assert.equal((await disabledSettings).status(), 200);
+  await frame.locator("#maintenanceFields:enabled").waitFor();
+  await click("#maintenanceClose");
   assert.deepEqual(errors, []);
 });

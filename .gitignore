@@ -44,4 +44,7 @@ manager.key
 .manager-hosts/
 .manager-*.tmp
 pool-stats.json
+maintenance-settings.json
+.maintenance.lock
+.maintenance-*.tmp
 *.tgz

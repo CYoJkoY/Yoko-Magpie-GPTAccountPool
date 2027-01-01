@@ -19,6 +19,7 @@
       <nav aria-label="管理操作">
         <button id="refresh" aria-label="刷新列表" title="刷新列表" data-icon="refresh"></button>
         <button id="audit" data-icon="history">操作记录</button>
+        <button id="maintenance" data-icon="shield">自动维护</button>
         <button id="sync" data-icon="sync">本机同步</button>
         <button id="add" class="primary" data-icon="plus" title="也可以直接拖放文件到页面">批量导入</button>
       </nav>
@@ -104,6 +105,33 @@ demo@example.org----备用----设计----待核对
       <p role="alert" id="error" hidden></p>
       <div class="actions"><button type="button" id="cancel">取消</button><button type="button" class="primary" id="confirm">确定</button></div>
     </div>
+  </dialog>
+  <dialog id="maintenanceModal" aria-labelledby="maintenanceTitle" aria-describedby="maintenanceIntro">
+    <h2 id="maintenanceTitle">自动维护</h2>
+    <p id="maintenanceIntro">关闭管理页后仍可运行，但 Magpie 或独立服务必须保持运行。启用后，访问令牌仅发送至 chatgpt.com；刷新令牌仅发送至 auth.openai.com。不会自动输入密码、验证码或绕过登录验证。</p>
+    <p id="maintenanceStatus" role="status">正在读取设置…</p>
+    <form id="maintenanceForm" hidden>
+      <fieldset id="maintenanceFields">
+        <label><input name="enabled" type="checkbox"> 启用后台账号维护</label>
+        <label>检查间隔（分钟，5–1440）<input name="intervalMinutes" type="number" min="5" max="1440" required></label>
+        <label><input name="refreshTokens" type="checkbox"> 使用已保存的刷新令牌进行正常 OAuth 续期</label>
+        <p class="muted">密码或会话资料无法自动重新登录。令牌失效后若不支持续期，账号会显示「需重新授权」。额度查询只读取状态，不会重置额度。</p>
+        <label>明确失效时的处理<select name="invalidPolicy"><option value="keep">仅标记，保留记录</option><option value="quarantine">暂停隔离（推荐）</option><option value="remove">先隔离，保留期后移除本地记录</option></select></label>
+        <div class="maintenanceGrid">
+          <label>连续确认失效次数<input name="invalidThreshold" type="number" min="2" max="20" required></label>
+          <label>失效观察期（小时）<input name="invalidGraceHours" type="number" min="1" max="720" required></label>
+        </div>
+        <div id="removalOptions" hidden>
+          <label>隔离后至少保留（天）<input name="removeAfterDays" type="number" min="1" max="365" required></label>
+          <label><input id="removalConsent" type="checkbox"> 我了解自动移除无法撤销，仅影响本地记录；已备份账号库及密钥。</label>
+        </div>
+        <p class="muted">只有服务端明确返回授权已撤销或账号已停用才累计失效次数。网络故障、限流、访问拦截、未知额度不会触发移除。隔离后再次验证有效会自动恢复；手动暂停的账号不参与维护。</p>
+        <details><summary>OAuth 高级设置</summary><label>公开客户端 ID<input name="clientId" autocomplete="off" minlength="3" maxlength="120" pattern="[A-Za-z0-9_\-]+" required></label><p class="muted">必须与刷新令牌所属客户端一致。不要填写客户端密钥。</p></details>
+      </fieldset>
+      <div class="actions"><button type="button" id="maintenanceRun">立即检查</button><button type="button" class="primary" id="maintenanceSave">保存设置</button></div>
+    </form>
+    <p id="maintenanceError" role="alert" hidden></p>
+    <div class="actions"><button type="button" id="maintenanceReload">重读设置</button><button type="button" id="maintenanceClose">关闭</button></div>
   </dialog>
 </body>
 </html>

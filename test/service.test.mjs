@@ -29,7 +29,7 @@ test("Magpie entry, bridge and named plugin hook agree on configuration", async 
   const { page } = manifest.magpie;
   assert.ok(manifest.keywords.includes("magpie-page"));
   assert.equal(page.service.port, 37991);
-  assert.equal(page.keepAlive, false);
+  assert.equal(page.keepAlive, true);
   assert.match(await readFile(new URL(`../${page.file}`, import.meta.url), "utf8"), /_magpie\/bridge.js/);
   assert.deepEqual(Object.keys(plugin), ["GPTFreeManagerPlugin"]);
   await assert.rejects(plugin.GPTFreeManagerPlugin({}, { port: -1 }), /端口/);

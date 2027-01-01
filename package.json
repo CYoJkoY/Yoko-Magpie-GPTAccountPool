@@ -1,6 +1,6 @@
 {
   "name": "magpie-gptfree-manager",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Magpie 的本地 GPTFree 账号管理页：加密登记、批量整理、额度与健康度分析。",
   "type": "module",
   "main": "./index.mjs",
@@ -9,8 +9,8 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node index.mjs",
-    "check": "node --check index.mjs && node --check gui/entry.js && node --check gui/app.js && node --check lib/account-credentials.mjs && node --check lib/import-format.mjs && node --check lib/gui-service.mjs && node --check lib/service-lifecycle.mjs",
-    "test": "node --test test/manager.test.mjs test/service.test.mjs test/lifecycle.test.mjs test/dashboard.mjs",
+    "check": "node --check index.mjs && node --check gui/entry.js && node --check gui/app.js && node --check gui/maintenance-ui.js && node --check lib/account-maintenance.mjs && node --check lib/maintenance-client.mjs && node --check lib/account-credentials.mjs && node --check lib/import-format.mjs && node --check lib/gui-service.mjs && node --check lib/service-lifecycle.mjs",
+    "test": "node --test test/manager.test.mjs test/service.test.mjs test/lifecycle.test.mjs test/maintenance.test.mjs test/dashboard.mjs",
     "bench": "node scripts/benchmark.mjs",
     "bench:dashboard": "node scripts/bench-dashboard.mjs"
   },
@@ -26,7 +26,7 @@
       "titles": { "zh": "GPTFree 账号管理", "zh-TW": "GPTFree 帳號管理" },
       "file": "gui/entry.html",
       "service": { "port": 37991, "option": "port" },
-      "keepAlive": false
+      "keepAlive": true
     }
   }
 }

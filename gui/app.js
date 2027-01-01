@@ -1,4 +1,5 @@
 import { credentialSummary, decodeFile, firstColumn, maskedEmail, maxBytes, parseBatch } from "./import-format.mjs";
+import { maintenanceLabels, setupMaintenance } from "./maintenance-ui.js";
 
 const byId = id => document.getElementById(id);
 const searchIndex = new WeakMap();
@@ -155,6 +156,11 @@ function renderRow(row) {
   const auth = element("small", authLabels[row.auth?.state || "address-only"]);
   auth.title = row.auth?.fields.map(name => fieldLabels[name]).join(" · ") || "未保存登录资料";
   identity.append(auth);
+  if (row.maintenance) {
+    const state = element("small", `${maintenanceLabels[row.maintenance.status]}${row.maintenance.quarantinedAt ? " · 已隔离" : ""}`);
+    state.title = `最近检查 ${date(row.maintenance.checkedAt)} · 下次最早检查 ${date(row.maintenance.nextCheckAt)}`;
+    identity.append(state);
+  }
   const health = element("div", "", "health");
   const { level, score, reasons } = row.health;
   health.append(element("span", `${levels[level]}${score === null ? "" : ` · ${score}`}`, `badge ${level}`));
@@ -254,7 +260,7 @@ function display(next) {
   byId("time").textContent = `本地管理库 · ${date(Date.now())} 刷新`;
 }
 function canRefresh() {
-  return byId("auto").checked && !document.hidden && !modal.open && !selected.size && !loading && !busy && !expired &&
+  return byId("auto").checked && !document.hidden && !modal.open && !byId("maintenanceModal").open && !selected.size && !loading && !busy && !expired &&
     snapshot.snapshotId && !byId("list").contains(document.activeElement);
 }
 async function autoRefresh() {
@@ -289,7 +295,7 @@ function connected() {
 }
 function connectionFailure(error) {
   if (expired) {
-    if (!modal.open && !busy && !selected.size && !loading && (snapshot.snapshotId || retryRead)) return location.reload();
+    if (!modal.open && !byId("maintenanceModal").open && !busy && !selected.size && !loading && (snapshot.snapshotId || retryRead)) return location.reload();
     return message("connection", error.message);
   }
   if (!(error instanceof ConnectionError)) {
@@ -308,7 +314,7 @@ async function keepAlive() {
   try {
     await api("ping");
     connected();
-    if (retryRead && !modal.open && !loading && !busy) await load();
+    if (retryRead && !modal.open && !byId("maintenanceModal").open && !loading && !busy) await load();
   } catch (error) {
     connectionFailure(error);
   } finally {
@@ -334,7 +340,7 @@ async function load(checkChanges = false) {
     byId("summary").inert = byId("panel").inert = false;
   } catch (error) {
     stopAutoRefresh();
-    if (expired && snapshot.snapshotId && !modal.open && !busy) return location.reload();
+    if (expired && snapshot.snapshotId && !modal.open && !byId("maintenanceModal").open && !busy) return location.reload();
     byId("overview").hidden = true;
     snapshot = { accounts: [] };
     recentRows.clear();
@@ -538,7 +544,7 @@ byId("batchFile").onchange = event => {
 };
 const dropzone = byId("dropzone");
 function canImportFile() {
-  return !busy && !expired && !byId("add").disabled && (!modal.open || action === "import");
+  return !busy && !expired && !byId("add").disabled && !byId("maintenanceModal").open && (!modal.open || action === "import");
 }
 document.ondragover = event => {
   if (!event.dataTransfer.types.includes("Files")) return;
@@ -678,4 +684,5 @@ for (const [name, kind] of Object.entries({ add: "import", sync: "sync", audit: 
 for (const [name, kind] of Object.entries({ batchTags: "tags", move: "group", pause: "pause", resume: "resume", remove: "remove" })) {
   byId(name).onclick = () => openDialog(kind, visible.filter(row => selected.has(row.id) && (kind === "pause" ? !row.meta.disabled : kind === "resume" ? row.meta.disabled : true)));
 }
+setupMaintenance({ api, refresh: () => load(true) });
 load();

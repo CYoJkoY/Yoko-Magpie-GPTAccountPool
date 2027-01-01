@@ -1,6 +1,6 @@
 # GPTFree Account Manager
 
-GPTFree Account Manager is a Magpie plugin for organizing account records and reviewing usage statistics on your computer. It keeps a separate, encrypted registry. **Changes to the registry never affect the source account pool or the accounts themselves.**
+GPTFree Account Manager is a Magpie plugin for organizing account records, reviewing usage, and optionally maintaining authorized account tokens in the background. It keeps a separate, encrypted registry. **The source account pool is never modified.** Registry actions are local; explicitly enabled maintenance contacts the account service and may rotate refresh tokens.
 
 ## Install in Magpie
 
@@ -63,7 +63,7 @@ lee@example.org,burner,,
 [{"email":"alex@example.org","tags":["work","design"],"note":"Review on Friday"}]
 ```
 
-Blank or omitted groups use the group selected in the dialog. Each record supports up to 12 tags of 24 characters each and a 240-character note. Sign-in fields are optional. They are validated, encrypted in the local registry, and never shown in previews, lists, audit entries, or error messages. Saving a record does not sign in, validate the account, refresh a token, or prove that the account is usable.
+Blank or omitted groups use the group selected in the dialog. Each record supports up to 12 tags of 24 characters each and a 240-character note. Sign-in fields are optional. They are validated, encrypted in the local registry, and never shown in previews, lists, audit entries, or error messages. The import itself does not sign in, validate the account, refresh a token, or prove usability. If background maintenance is enabled, eligible imported records are checked in a subsequent sweep.
 
 Use UTF-8 or UTF-16 with a byte order mark. Each batch can contain up to 500 records. The file, decoded UTF-8 text and encoded request must each fit within 256 KiB. The registry holds up to 1,000 records.
 
@@ -77,7 +77,17 @@ Local sync runs only when requested. It reads `pool.enc.json` with the matching 
 
 While the dashboard is visible, it checks the local service after 60 seconds without a successful refresh. This keeps the page session active without reading the registry. Checks pause in the background and resume when the page becomes visible. After a temporary disconnect, checks retry at increasing intervals from 1 to 30 seconds. Writes are never replayed. If a save was interrupted, keep a copy of your draft and check the registry before submitting again. This is separate from optional statistics refresh.
 
-The plugin does not sign in to accounts, refresh quotas remotely, send model requests, switch accounts automatically, or bypass verification.
+### Background account maintenance
+
+Open **Automatic maintenance** (`自动维护`), enable background maintenance and save. This is separate from the page heartbeat and optional local statistics refresh. It continues with the dashboard closed while Magpie or the standalone server remains running. It is off until explicitly enabled, persists across restarts, checks eligible accounts sequentially, and uses one worker per registry even during service updates.
+
+- **Keepalive and renewal:** Periodically validate saved access tokens. An expiring or rejected access token can be renewed using an authorized OAuth refresh token. Rotated tokens are saved to the encrypted registry before subsequent requests, including when a later quota query fails. The public client ID must match the refresh token's issuing client. Password-only records, session cookies, revoked grants, or interactive verification still require manual authorization and an updated import; this is not a hidden password login flow.
+- **Quota checks:** Read the latest image quota when the authenticated service provides a recognized response, and display its check time. Missing or incompatible quota data is unknown, never zero. This does not replenish credits, reset limits, or send model requests. A newer external statistics record can supersede the maintenance result.
+- **Failure handling:** Network failures, timeouts, access blocks, rate limits and unrecognized responses do not count as invalid accounts. Checks use backoff and honor `Retry-After`, including manual checks. Identity mismatches are flagged instead of deleting either record. Manual pauses are respected.
+- **Quarantine:** By default, at least three consecutive explicit invalid-grant or account-deactivated responses over a 24-hour observation period are required before automatic local suspension. Counts reset after any other outcome. Automatically quarantined accounts are checked again and restored only after successful identity validation. A manual pause takes ownership and prevents automatic restoration or removal.
+- **Optional removal:** Select removal explicitly and acknowledge the warning. A record must first meet the invalidity threshold and observation period, remain in an automatically owned quarantine for the configured retention period (seven days by default), and receive a fresh explicit invalid response. Removal affects only this registry, is irreversible without a backup, and never deletes the remote account or source pool. Changing the policy or disabling maintenance prevents subsequent removals. Importing replacement credentials clears the old invalidity history; resume the record manually if it remains paused.
+
+The maintenance client uses fixed HTTPS destinations: refresh tokens go only to `auth.openai.com/oauth/token`; access tokens go only to `chatgpt.com` for identity and quota queries. No custom upstream URL, automatic password submission, verification bypass, or account-switching provider is included. Upstream endpoints and token permissions can change; a blocked or unsupported response is reported rather than worked around. Protocol behavior is covered by mocked-response tests, not a guarantee of compatibility with every token type or a live account validation.
 
 ## Local storage and security
 
@@ -85,10 +95,12 @@ By default, the plugin stores its data in `.magpie-gptfree` under your home dire
 
 | File | Purpose |
 | --- | --- |
-| `manager.enc.json` | Email addresses, groups, tags, notes, and optional sign-in fields encrypted with AES-256-GCM. |
+| `manager.enc.json` | Email addresses, groups, tags, notes, optional sign-in fields, and account-maintenance results encrypted with AES-256-GCM. |
 | `manager.key` | The local key required to decrypt the registry. |
 | `account-audit.jsonl` | A plaintext log of recent actions. |
 | `pool-stats.json` | Optional statistics that the plugin reads but does not modify or encrypt. |
+| `maintenance-settings.json` | Non-secret background-maintenance settings and their revision. |
+| `.maintenance.lock` | A temporary ownership marker preventing overlapping refreshes across service instances. |
 
 **Back up both the registry and its matching key.** Without the key, you cannot recover the registry. Restrict access to the data directory and backups. Never put passwords, verification codes, or tokens in tags, notes, the repository, or public backups. Anyone who can read both files can recover the stored sign-in fields.
 
@@ -109,7 +121,7 @@ npm run bench
 npm pack --dry-run
 ```
 
-To include the optional browser test, make `playwright` and its Chromium browser available to Node and set `TEST_DASHBOARD=1` before running `npm test`. Set `BROWSER_CHANNEL=msedge` to use an installed Edge browser instead. The test opens the entry page in a scripts-only frame and exercises the editor against a temporary registry.
+To include the optional browser test, make `playwright` and its Chromium browser available to Node and set `TEST_DASHBOARD=1` before running `npm test`. Set `BROWSER_CHANNEL=msedge` to use an installed Edge browser instead. The test opens the entry page in a scripts-only frame and exercises the editor and maintenance settings against a temporary registry. Maintenance tests use synthetic credentials and mocked upstream responses; they do not contact account services.
 
 `npm run bench` creates temporary datasets of 100 and 1,000 synthetic accounts. It reports median (p50) and 95th-percentile (p95) latency for snapshots, API reads, and bulk updates.
 

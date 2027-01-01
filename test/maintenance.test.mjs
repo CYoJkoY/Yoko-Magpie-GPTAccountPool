@@ -1,0 +1,355 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { test } from "node:test";
+import { createAccountMaintenance, maintenanceDefaults } from "../lib/account-maintenance.mjs";
+import { createMaintenanceClient } from "../lib/maintenance-client.mjs";
+import { createManager } from "../lib/manager.mjs";
+import { changeVault, readVault } from "../lib/pool-vault.mjs";
+import { startGuiServer } from "../lib/gui-service.mjs";
+
+const initialTime = Date.parse("2026-12-01T12:00:00Z");
+const email = "synthetic@example.org";
+const token = "synthetic-access";
+const refreshToken = "rt_synthetic-only";
+const response = (value, status = 200, headers = {}) => new Response(JSON.stringify(value), { status, headers });
+const account = credentials => ({ email, credentials: credentials || { accessToken: token } });
+const options = extra => ({ refreshTokens: true, clientId: maintenanceDefaults.clientId, onRefresh: async () => {}, ...extra });
+
+async function fixture(context, settings = {}) {
+  const root = await mkdtemp(join(tmpdir(), "gptfree-maintenance-"));
+  const workers = [];
+  context.after(async () => { await Promise.all(workers.map(worker => worker.close())); await rm(root, { recursive: true, force: true }); });
+  let time = initialTime;
+  let outcome = { status: "healthy", imageQuota: 4 };
+  let calls = 0;
+  const manager = createManager(root, { now: () => time });
+  await manager.apply({ action: "import", revision: (await manager.snapshot()).revision, group: "normal",
+    emails: JSON.stringify([{ email, credentials: { accessToken: token, refreshToken } }]) });
+  function worker(extra = {}) {
+    const value = createAccountMaintenance(root, { now: () => time, client: { maintain: async () => { calls++; return { ...outcome }; } }, ...extra });
+    workers.push(value);
+    return value;
+  }
+  const maintenance = worker();
+  async function save(value, target = maintenance) {
+    const previous = await target.status();
+    return target.saveSettings({ revision: previous.revision, settings: { ...previous.settings, ...value } });
+  }
+  await save({ enabled: true, intervalMinutes: 5, invalidThreshold: 2, invalidGraceHours: 1, removeAfterDays: 1, ...settings });
+  return { root, maintenance, manager, save, worker, advance(ms) { time += ms; }, outcome(value) { outcome = value; }, calls: () => calls,
+    row: async () => (await readVault(root)).rows[0] };
+}
+
+test("normal OAuth refresh saves rotated credentials before any identity or quota request", async () => {
+  const requests = [];
+  let persisted;
+  const client = createMaintenanceClient({ now: () => initialTime, fetcher: async (url, input) => {
+    requests.push({ url, input });
+    assert.equal(input.redirect, "error");
+    assert.equal(input.credentials, "omit");
+    if (url.endsWith("/oauth/token")) {
+      assert.deepEqual(JSON.parse(input.body), { grant_type: "refresh_token", client_id: maintenanceDefaults.clientId, refresh_token: refreshToken });
+      return response({ access_token: "synthetic-new-access", refresh_token: "rt_rotated", expires_in: 3600 });
+    }
+    assert.equal(persisted.refreshToken, "rt_rotated");
+    assert.equal(input.headers.Authorization, "Bearer synthetic-new-access");
+    if (url.endsWith("/me")) return response({ email });
+    return response({ limits_progress: [{ feature_name: "image_gen", remaining: 3, reset_after: "2026-12-02T12:00:00Z" }] });
+  } });
+  const result = await client.maintain(account({ refreshToken, expiresAt: "2026-11-30T00:00:00Z" }), options({ onRefresh: async value => { persisted = value; } }));
+  assert.equal(result.status, "healthy");
+  assert.equal(result.imageQuota, 3);
+  assert.equal(result.refreshed, true);
+  assert.equal(persisted.expiresAt, "2026-12-01T13:00:00.000Z");
+  assert.equal(requests.length, 3);
+  assert.deepEqual(new Set(requests.map(item => new URL(item.url).hostname)), new Set(["auth.openai.com", "chatgpt.com"]));
+});
+
+test("401 renews once; failed quota checks retain a rotated refresh token; persistence failures stop the sequence", async () => {
+  let calls = 0;
+  let saved;
+  const client = createMaintenanceClient({ fetcher: async url => {
+    calls++;
+    if (url.endsWith("/oauth/token")) return response({ access_token: "new-access", refresh_token: "rt_new" });
+    if (calls === 1) return response({ error: "unauthorized" }, 401);
+    if (url.endsWith("/me")) return response({ email });
+    throw new Error("synthetic network failure");
+  } });
+  const value = await client.maintain(account({ accessToken: token, refreshToken }), options({ onRefresh: async credentials => { saved = credentials; } }));
+  assert.equal(value.status, "transient-error");
+  assert.equal(saved.refreshToken, "rt_new");
+  assert.equal(value.refreshed, true);
+  assert.equal(calls, 4);
+  calls = 0;
+  await assert.rejects(client.maintain(account({ refreshToken }), options({ onRefresh: async () => { throw new Error("synthetic disk failure"); } })), /disk failure/);
+  assert.equal(calls, 1);
+  calls = 0;
+  const rejected = createMaintenanceClient({ fetcher: async url => {
+    calls++;
+    return url.endsWith("/oauth/token") ? response({ access_token: "new" }) : response({}, 401);
+  } });
+  assert.equal((await rejected.maintain(account({ accessToken: token, refreshToken }), options())).status, "reauth-required");
+  assert.equal(calls, 3);
+});
+
+test("unknown quota, mismatched identity, absent credentials and transient errors never imply invalidity", async () => {
+  const cases = [[403, { error: "forbidden" }, "blocked"], [429, {}, "rate-limited"], [500, { error: "invalid_grant" }, "transient-error"],
+    [401, {}, "reauth-required"], [403, { error: { code: "account_deactivated" } }, "invalid"]];
+  for (const [status, payload, expected] of cases) {
+    const client = createMaintenanceClient({ now: () => initialTime, fetcher: async () => response(payload, status, { "Retry-After": "600" }) });
+    const result = await client.maintain(account(), options());
+    assert.equal(result.status, expected);
+    if (status === 429) assert.equal(result.retryAt, "2026-12-01T12:10:00.000Z");
+  }
+  const client = createMaintenanceClient({ fetcher: async url => url.endsWith("/me") ? response({ email }) : response({ limits_progress: [] }) });
+  const unknown = await client.maintain(account(), options());
+  assert.equal(unknown.status, "quota-unknown");
+  assert.equal(unknown.imageQuota, undefined);
+  assert.equal((await client.maintain(account({ password: "synthetic" }), options())).status, "reauth-required");
+  const mismatch = createMaintenanceClient({ fetcher: async () => response({ email: "different@example.org" }) });
+  assert.equal((await mismatch.maintain(account(), options())).status, "identity-mismatch");
+  const invalid = createMaintenanceClient({ fetcher: async () => response({ error: "invalid_grant" }, 400) });
+  assert.equal((await invalid.maintain(account({ refreshToken }), options())).status, "invalid");
+});
+
+test("bounded response bodies, unsafe redirects, timeouts and aborts are handled without leaking upstream data", async () => {
+  for (const fetcher of [async () => response({ oversized: "a".repeat(1024 * 1024) }), async () => new Response("<html>secret upstream error</html>"),
+    async () => { throw new TypeError("redirect containing secret"); }]) {
+    const client = createMaintenanceClient({ fetcher });
+    const value = await client.maintain(account(), options());
+    assert.equal(["unsupported-response", "transient-error"].includes(value.status), true);
+    assert.equal(JSON.stringify(value).includes("secret"), false);
+  }
+  const client = createMaintenanceClient({ timeoutMs: 10, fetcher: async (url, input) => {
+    await delay(500, undefined, { signal: input.signal });
+    return response({ email });
+  } });
+  assert.equal((await client.maintain(account(), options())).status, "transient-error");
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(client.maintain(account(), options({ signal: controller.signal })), { name: "AbortError" });
+});
+
+test("settings persist with revisions, strict types and no arbitrary upstream destinations; disabled means no account requests", async context => {
+  const item = await fixture(context, { enabled: false });
+  await item.maintenance.run();
+  assert.equal(item.calls(), 0);
+  for (const patch of [{ clientId: {} }, { enabled: "true" }, { intervalMinutes: 0 }, { invalidThreshold: 1 }, { invalidPolicy: "delete-all" }, { endpoint: "https://example.org" }]) {
+    await assert.rejects(item.save(patch));
+  }
+  await assert.rejects(item.maintenance.saveSettings({ revision: "stale", settings: {} }), error => error.status === 409);
+  assert.equal((await item.worker().status()).settings.enabled, false);
+  assert.equal((await item.manager.audit()).some(entry => entry.action === "maintenance-settings"), true);
+});
+
+test("maintenance publishes secret-free fresh quota and status, and respects Retry-After even on manual runs", async context => {
+  const item = await fixture(context);
+  await item.maintenance.run();
+  const row = (await item.manager.snapshot()).accounts[0];
+  assert.equal(row.imageQuota, 4);
+  assert.equal(row.quotaState, "available");
+  assert.equal(row.maintenance.status, "healthy");
+  assert.equal(JSON.stringify(row).includes(token), false);
+  item.advance(5 * 60000);
+  item.outcome({ status: "rate-limited", retryAt: "2026-12-01T14:00:00Z" });
+  await item.maintenance.run();
+  const calls = item.calls();
+  item.advance(60000);
+  await item.maintenance.run(true);
+  assert.equal(item.calls(), calls);
+  const failed = (await item.manager.snapshot()).accounts[0];
+  assert.equal(failed.imageQuota, null);
+  assert.equal(failed.quotaState, "error");
+  assert.equal(JSON.stringify(await item.manager.audit()).includes(email), false);
+});
+
+test("only repeated explicit invalidity after grace quarantines; recovered automatic quarantines resume", async context => {
+  const item = await fixture(context);
+  item.outcome({ status: "invalid", reason: "invalid-grant" });
+  await item.maintenance.run();
+  item.advance(5 * 60000);
+  await item.maintenance.run();
+  assert.equal(!!(await item.row()).meta?.disabled, false);
+  item.advance(3600000);
+  await item.maintenance.run();
+  assert.equal((await item.row()).meta.disabled, true);
+  assert.ok((await item.row()).maintenance.quarantinedAt);
+  item.outcome({ status: "healthy", imageQuota: 6 });
+  item.advance(5 * 60000);
+  await item.maintenance.run();
+  assert.equal((await item.row()).meta.disabled, false);
+  assert.equal((await item.row()).maintenance.invalidCount, 0);
+  assert.equal((await item.row()).maintenance.quarantinedAt, null);
+});
+
+test("automatic removal requires opt-in, an owned quarantine, retention and a fresh invalid result", async context => {
+  const item = await fixture(context, { invalidPolicy: "remove" });
+  item.outcome({ status: "invalid", reason: "invalid-grant" });
+  await item.maintenance.run();
+  item.advance(3600000);
+  await item.maintenance.run();
+  assert.ok((await item.row()).maintenance.quarantinedAt);
+  item.advance(86400000);
+  item.outcome({ status: "transient-error" });
+  await item.maintenance.run();
+  assert.ok(await item.row());
+  assert.equal((await item.row()).maintenance.invalidCount, 0);
+  item.outcome({ status: "invalid", reason: "invalid-grant" });
+  item.advance(3600000);
+  await item.maintenance.run();
+  item.advance(3600000);
+  await item.maintenance.run();
+  assert.equal(await item.row(), undefined);
+  assert.equal((await item.maintenance.status()).summary.removed, 1);
+});
+
+test("manual pauses take ownership and are never checked, unpaused or removed by maintenance", async context => {
+  const item = await fixture(context, { invalidPolicy: "remove" });
+  item.outcome({ status: "invalid", reason: "invalid-grant" });
+  await item.maintenance.run();
+  item.advance(3600000);
+  await item.maintenance.run();
+  const snapshot = await item.manager.snapshot();
+  await item.manager.apply({ action: "pause", ids: [snapshot.accounts[0].id], revision: snapshot.revision });
+  assert.equal((await item.row()).maintenance, undefined);
+  const calls = item.calls();
+  item.advance(2 * 86400000);
+  await item.maintenance.run(true);
+  assert.equal(item.calls(), calls);
+  assert.ok(await item.row());
+});
+
+test("concurrent services serialize renewals and coalesce sweeps; disabling cancels an in-flight check", async context => {
+  const item = await fixture(context);
+  let release;
+  let entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  const worker = item.worker({ client: { async maintain() { entered(); await held; return { status: "healthy", imageQuota: 9 }; } } });
+  const pending = worker.run();
+  assert.equal(worker.run(), pending);
+  await started;
+  await item.maintenance.run();
+  assert.equal(item.calls(), 0);
+  assert.match((await item.maintenance.status()).error, /另一个/);
+  await item.save({ enabled: false }, worker);
+  release();
+  await pending;
+  assert.equal((await item.row()).maintenance, undefined);
+  await assert.rejects(readFile(join(item.root, ".maintenance.lock")), { code: "ENOENT" });
+});
+
+test("an in-flight result uses the latest cross-process cleanup policy and cannot commit after remote disable", async context => {
+  for (const patch of [{ invalidPolicy: "keep" }, { enabled: false }]) {
+    const item = await fixture(context, { invalidPolicy: "remove" });
+    item.outcome({ status: "invalid", reason: "invalid-grant" });
+    await item.maintenance.run();
+    item.advance(3600000);
+    await item.maintenance.run();
+    const previous = await item.row();
+    item.advance(86400000);
+    let entered;
+    let release;
+    const started = new Promise(resolve => { entered = resolve; });
+    const held = new Promise(resolve => { release = resolve; });
+    const worker = item.worker({ client: { async maintain() { entered(); await held; return { status: "invalid", reason: "invalid-grant" }; } } });
+    const pending = worker.run();
+    await started;
+    await item.save(patch);
+    release();
+    await pending;
+    assert.ok(await item.row());
+    if (patch.enabled === false) assert.deepEqual(await item.row(), previous);
+  }
+});
+
+test("a refresh persistence failure stops the sweep; corrupt settings never enable networking", async context => {
+  const item = await fixture(context);
+  const snapshot = await item.manager.snapshot();
+  await item.manager.apply({ action: "import", revision: snapshot.revision, group: "normal",
+    emails: JSON.stringify([{ email: "second@example.org", accessToken: token }]) });
+  let calls = 0;
+  const worker = item.worker({ client: { async maintain(row, { onRefresh }) {
+    calls++;
+    const vault = await readVault(item.root);
+    await changeVault(item.root, vault.revision, rows => { rows[0].credentials.accessToken = "edited"; return { changed: 1 }; });
+    await onRefresh({ accessToken: "synthetic-new", refreshToken: "rt_synthetic-new" });
+    return { status: "healthy", imageQuota: 3 };
+  } } });
+  await worker.run();
+  assert.equal(calls, 1);
+  assert.match((await worker.status()).error, /账号资料已变化/);
+  assert.equal((await item.row()).credentials.accessToken, "edited");
+  await writeFile(join(item.root, "maintenance-settings.json"), "{malformed synthetic settings");
+  await worker.run();
+  assert.equal(calls, 1);
+  await assert.rejects(worker.status());
+});
+
+test("credential edits defeat stale writes; rotated tokens survive a later failure and are encrypted", async context => {
+  const item = await fixture(context);
+  const worker = item.worker({ client: { async maintain(row, { onRefresh }) {
+    await onRefresh({ accessToken: "synthetic-new", refreshToken: "rt_rotated-synthetic" });
+    assert.equal((await item.row()).credentials.refreshToken, "rt_rotated-synthetic");
+    const vault = await readVault(item.root);
+    await changeVault(item.root, vault.revision, rows => { rows[0].credentials.accessToken = "synthetic-user-edit"; return { changed: 1 }; });
+    return { status: "invalid", reason: "invalid-grant", refreshed: true };
+  } } });
+  await worker.run();
+  assert.equal((await item.row()).credentials.accessToken, "synthetic-user-edit");
+  assert.equal((await item.row()).maintenance, undefined);
+  assert.equal((await readFile(join(item.root, "manager.enc.json"), "utf8")).includes("rt_rotated-synthetic"), false);
+});
+
+test("background maintenance runs without a dashboard; close aborts work and releases the lease", async context => {
+  const item = await fixture(context);
+  let entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  const worker = item.worker({ initialDelayMs: 5, client: { async maintain(row, { signal }) {
+    entered();
+    await delay(10000, undefined, { signal });
+    return { status: "healthy", imageQuota: 1 };
+  } } });
+  worker.start();
+  await Promise.race([started, delay(1000).then(() => { throw new Error("maintenance did not start"); })]);
+  await worker.close();
+  assert.equal((await worker.status()).running, false);
+  assert.equal((await item.row()).maintenance, undefined);
+  await assert.rejects(readFile(join(item.root, ".maintenance.lock")), { code: "ENOENT" });
+});
+
+test("stale dead-process leases recover and separate registries have independent maintenance", async context => {
+  const item = await fixture(context);
+  await writeFile(join(item.root, ".maintenance.lock"), JSON.stringify({ pid: 2147483647, nonce: "synthetic-dead-worker" }));
+  await item.maintenance.run();
+  assert.equal(item.calls(), 1);
+  const other = await fixture(context);
+  await other.maintenance.run();
+  assert.equal(other.calls(), 1);
+});
+
+test("maintenance API requires the page key and trusted origin and closes pending background work", async context => {
+  const item = await fixture(context, { enabled: false });
+  const service = await startGuiServer({ port: 0, root: item.root });
+  context.after(() => service.close());
+  const base = `http://127.0.0.1:${service.port}`;
+  const html = await (await fetch(base + "/ui")).text();
+  const key = html.match(/name="page-key" content="([a-f0-9]+)"/)[1];
+  const headers = { "X-GPTFree-Session": key, "Content-Type": "application/json", Origin: "null" };
+  for (const path of ["maintenance", "maintenance/settings", "maintenance/run"]) {
+    const input = path === "maintenance" ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" };
+    assert.equal((await fetch(base + "/api/" + path, input)).status, 401);
+  }
+  assert.equal((await fetch(base + "/api/maintenance", { headers: { ...headers, Origin: "https://example.org" } })).status, 403);
+  const status = await (await fetch(base + "/api/maintenance", { headers })).json();
+  assert.equal(status.settings.enabled, false);
+  assert.equal((await fetch(base + "/api/maintenance/run", { method: "POST", headers, body: "{}" })).status, 400);
+  const saved = await fetch(base + "/api/maintenance/settings", { method: "POST", headers,
+    body: JSON.stringify({ revision: status.revision, settings: { ...status.settings, intervalMinutes: 10 } }) });
+  assert.equal(saved.status, 200);
+  assert.equal(JSON.stringify(await saved.json()).includes(refreshToken), false);
+  assert.equal((await fetch(base + "/maintenance-ui.js", { headers: { Origin: "null" } })).headers.get("access-control-allow-origin"), "null");
+});

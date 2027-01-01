@@ -149,6 +149,11 @@ dialog label:has(> input[type=checkbox]) input { flex: 0 0 16px; width: 16px; mi
 #issues button:hover, #duplicateRows button:hover { text-decoration: underline; }
 #skipRow input { margin: 0; width: 16px; }
 .actions { justify-content: flex-end; margin-top: 22px; }
+#maintenanceModal { width: min(580px, 94vw); }
+#maintenanceFields { border: 0; padding: 0; margin: 0; }
+#maintenanceIntro, #maintenanceStatus, #maintenanceError { overflow-wrap: anywhere; }
+#maintenanceStatus, #maintenanceError { padding: 12px; border-radius: 10px; background: var(--tint); color: var(--accent); }
+.maintenanceGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 #history > div { padding-block: 10px; border-bottom: 1px solid var(--line); }
 #history small { margin: 0; }
 @media (max-width: 840px) {
@@ -173,7 +178,9 @@ dialog label:has(> input[type=checkbox]) input { flex: 0 0 16px; width: 16px; mi
 }
 @media (max-width: 640px) {
   main { padding: 18px 12px; }
-  nav { display: grid; width: 100%; grid-template-columns: auto repeat(3, 1fr); gap: 5px; }
+  nav { display: flex; flex-wrap: wrap; width: 100%; gap: 5px; }
+  nav button { flex: 1 0 auto; }
+  .maintenanceGrid { grid-template-columns: minmax(0, 1fr); gap: 0; }
   nav button { font-size: 13px; padding-inline: 2px; gap: 4px; }
   header, #summary { margin-bottom: 12px; }
   #summary { gap: 4px; }
