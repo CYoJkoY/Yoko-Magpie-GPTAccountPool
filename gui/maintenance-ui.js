@@ -29,7 +29,7 @@ export function setupMaintenance({ api, refresh }) {
     running = value.running;
     const summary = value.summary;
     byId("maintenanceStatus").textContent = `${value.running ? "正在维护" : value.settings.enabled ? "后台维护已启用" : "后台维护未启用"}${dirty ? " · 有未保存设置" : ""}` +
-      (summary ? ` · 最近检查 ${summary.checked} 项，续期 ${summary.refreshed}，失效 ${summary.invalid}，隔离 ${summary.quarantined}，移除 ${summary.removed}` : "") +
+      (summary ? ` · 最近检查 ${summary.checked} 项，待授权 ${summary.awaitingAuthorization || 0}，跳过 ${summary.skipped}，检查失败 ${summary.failed}，续期 ${summary.refreshed}，失效 ${summary.invalid}，隔离 ${summary.quarantined}，移除 ${summary.removed}` : "") +
       (value.error ? ` · ${value.error}` : "");
     controls();
   }

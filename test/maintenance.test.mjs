@@ -119,10 +119,12 @@ test("unknown quota, mismatched identity, absent credentials and transient error
 });
 
 test("password and 2FA records are classified once without repeated network checks", async context => {
-  const item = await fixture(context);
+  const item = await fixture(context, { invalidPolicy: "remove" });
   const current = await readVault(item.root);
   await changeVault(item.root, current.revision, rows => {
     rows[0].credentials = { password: "synthetic-password", totp: "JBSWY3DPEHPK3PXP" };
+    rows[0].imageQuota = 99;
+    rows[0].quotaCheckedAt = new Date(initialTime - 1000).toISOString();
     return { changed: 1 };
   });
   let calls = 0;
@@ -133,9 +135,32 @@ test("password and 2FA records are classified once without repeated network chec
   await worker.saveSettings({ revision: status.revision, settings: { ...status.settings, enabled: true } });
   await worker.run();
   assert.equal((await readVault(item.root)).rows[0].maintenance.status, "login-required");
+  const snapshot = await item.manager.snapshot();
+  assert.equal(snapshot.accounts[0].maintenance.status, "login-required");
+  assert.equal(snapshot.accounts[0].imageQuota, null);
+  assert.equal(snapshot.accounts[0].quotaCheckedAt, null);
+  assert.equal(snapshot.accounts[0].quotaState, "unchecked");
+  assert.equal((await worker.status()).summary.failed, 0);
+  assert.equal((await worker.status()).summary.awaitingAuthorization, 1);
   await worker.run();
   assert.equal(calls, 0);
   assert.equal((await worker.status()).summary.skipped, 1);
+  assert.equal((await worker.status()).summary.awaitingAuthorization, 1);
+  assert.equal((await item.row()).meta?.disabled || false, false);
+  assert.equal((await worker.status()).summary.removed, 0);
+  assert.equal((await worker.status()).summary.quarantined, 0);
+  const saved = await readVault(item.root);
+  await changeVault(item.root, saved.revision, rows => {
+    rows[0].credentials = { accessToken: token };
+    return { changed: 1 };
+  });
+  assert.equal((await item.manager.snapshot()).accounts[0].maintenance, null);
+  item.advance(5 * 60000);
+  await item.maintenance.run();
+  const authorized = (await item.manager.snapshot()).accounts[0];
+  assert.equal(authorized.maintenance.status, "healthy");
+  assert.equal(authorized.imageQuota, 4);
+  assert.equal(authorized.quotaState, "available");
 });
 
 test("bounded response bodies, unsafe redirects, timeouts and aborts are handled without leaking upstream data", async () => {
