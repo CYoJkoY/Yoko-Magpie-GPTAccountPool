@@ -175,8 +175,13 @@ function renderRow(row) {
   health.append(element("span", `${levels[level]}${score === null ? "" : ` · ${score}`}`, `badge ${level}`));
   if (reasons.length) health.append(element("small", reasons.map(item => item.label).join("、")));
   const quota = element("div", "", "quota");
-  const value = hasQuota(row) ? `${row.imageQuota} 次` : quotaLabels[row.quotaState];
+  const value = hasQuota(row) ? `${row.imageQuota} 次` : row.quotaState === "unchecked" && row.maintenance?.status === "quota-unknown" ? "额度未知" : quotaLabels[row.quotaState];
   quota.append(element("strong", value, needsReview(row) ? "flag" : ""));
+  const quotaIssues = { "not-reported": "上游未返回生图余额", "access-denied": "额度接口拒绝访问，不等于登录失效",
+    "rate-limited": "额度查询被限流，将退避重试", "transient-error": "额度查询暂时失败，将退避重试", "unsupported-response": "额度响应格式暂不支持" };
+  if (row.maintenance?.status === "quota-unknown") {
+    quota.append(element("small", quotaIssues[row.maintenance.quotaIssue] || "生图余额未知，不代表余额为零"));
+  } else if (row.auth?.status === "authorization-required") quota.append(element("small", "缺少官方授权，尚无法查询余额"));
   if (row.quotaCheckedAt) quota.append(element("small", date(row.quotaCheckedAt)));
   if (row.quotaState === "blocked") {
     quota.append(element("small", `受限至 ${date(Math.max(Date.parse(row.limitedUntil) || 0, Date.parse(row.cooldownUntil) || 0))}`));

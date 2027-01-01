@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { startGuiServer } from "../lib/gui-service.mjs";
 import { createDeviceOAuth } from "../lib/device-oauth.mjs";
-import { readVault } from "../lib/pool-vault.mjs";
+import { changeVault, readVault } from "../lib/pool-vault.mjs";
 import { maintenanceDefaults } from "../lib/account-maintenance.mjs";
 import { createPoolProvider } from "../lib/pool-provider.mjs";
 import { createPoolConnection } from "../lib/pool-connection.mjs";
@@ -377,6 +377,12 @@ test("maintenance telemetry refreshes safely without replacing drafts and stops 
 }, async context => {
   const { chromium } = createRequire(import.meta.url)("playwright");
   const root = await mkdtemp(join(tmpdir(), "gptfree-maintenance-ui-"));
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows.push({ email: "quota-diagnostic@example.invalid", group: "normal", addedAt: new Date().toISOString(),
+      credentials: { accessToken: "synthetic-ui-token" },
+      maintenance: { status: "quota-unknown", quotaIssue: "access-denied", checkedAt: new Date().toISOString(), imageQuota: null } });
+    return { changed: 1 };
+  });
   const service = await startGuiServer({ port: 0, root });
   const host = createServer((request, response) => {
     response.setHeader("Content-Type", "text/html");
@@ -410,6 +416,10 @@ test("maintenance telemetry refreshes safely without replacing drafts and stops 
   await page.clock.install();
   await page.goto(`http://127.0.0.1:${host.address().port}`);
   const frame = page.frameLocator("iframe");
+  await frame.locator("#list article").waitFor();
+  assert.match(await frame.locator("#list").textContent(), /额度未知/);
+  assert.match(await frame.locator("#list").textContent(), /额度接口拒绝访问，不等于登录失效/);
+  assert.doesNotMatch(await frame.locator("#list").textContent(), /0 次/);
   await frame.locator("#maintenance").click();
   await frame.locator("#maintenanceForm").waitFor();
   await page.clock.pauseAt(new Date());

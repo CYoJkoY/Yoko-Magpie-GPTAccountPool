@@ -150,7 +150,8 @@ test("401 renews once; failed quota checks retain a rotated refresh token; persi
     throw new Error("synthetic network failure");
   } });
   const value = await client.maintain(account({ accessToken: token, refreshToken }), options({ onRefresh: async credentials => { saved = credentials; } }));
-  assert.equal(value.status, "transient-error");
+  assert.equal(value.status, "quota-unknown");
+  assert.equal(value.quotaIssue, "transient-error");
   assert.equal(saved.refreshToken, "rt_new");
   assert.equal(value.refreshed, true);
   assert.equal(calls, 4);
@@ -164,6 +165,66 @@ test("401 renews once; failed quota checks retain a rotated refresh token; persi
   } });
   assert.equal((await rejected.maintain(account({ accessToken: token, refreshToken }), options())).status, "reauth-required");
   assert.equal(calls, 3);
+});
+
+test("quota endpoint failures preserve verified identity without refreshing or invalidating the account", async () => {
+  for (const [httpStatus, quotaIssue] of [[401, "access-denied"], [403, "access-denied"], [429, "rate-limited"], [503, "transient-error"], [200, "not-reported"]]) {
+    const requests = [];
+    const client = createMaintenanceClient({ now: () => initialTime, fetcher: async url => {
+      requests.push(url);
+      return url.endsWith("/me") ? response({ email }) : response({ error: "{{SECRET_n3zjssve}}" }, httpStatus, { "Retry-After": "7200" });
+    } });
+    const result = await client.maintain(account({ accessToken: token, refreshToken }), options({ onRefresh: async () => { assert.fail("Quota rejection must not trigger token rotation"); } }));
+    assert.equal(result.status, "quota-unknown");
+    assert.equal(result.quotaIssue, quotaIssue);
+    assert.equal(result.imageQuota, undefined);
+    assert.equal(result.refreshed, false);
+    assert.equal(requests.length, 2);
+    assert.ok(!JSON.stringify(result).includes("synthetic-upstream-private-body"));
+    if (httpStatus === 429) assert.equal(result.retryAt, new Date(initialTime + 7200000).toISOString());
+  }
+  for (const payload of [{ limits_progress: [{ feature_name: "image_gen", remaining: -1 }] },
+    { limits_progress: [{ feature_name: "image_gen", remaining: "5" }] }, { limits_progress: [] }]) {
+    const client = createMaintenanceClient({ fetcher: async url => response(url.endsWith("/me") ? { email } : payload) });
+    assert.equal((await client.maintain(account(), options())).quotaIssue, "not-reported");
+  }
+  for (const kind of ["malformed", "network", "deactivated"]) {
+    const client = createMaintenanceClient({ fetcher: async url => {
+      if (url.endsWith("/me")) return response({ email });
+      if (kind === "network") throw new Error("synthetic-private-network-error");
+      if (kind === "malformed") return new Response("not-json");
+      return response({ error: { code: "account_deactivated" } }, 403);
+    } });
+    const result = await client.maintain(account(), options());
+    assert.equal(result.status, "quota-unknown");
+    assert.equal(result.quotaIssue, kind === "network" ? "transient-error" : kind === "deactivated" ? "access-denied" : "unsupported-response");
+  }
+});
+
+test("quota-only failures retain backoff, expose safe diagnostics and leave provider authorization eligible", async context => {
+  const item = await fixture(context);
+  item.outcome({ status: "quota-unknown", quotaIssue: "rate-limited", retryAt: new Date(initialTime + 7200000).toISOString() });
+  await item.maintenance.run();
+  let row = await item.row();
+  assert.equal(row.maintenance.quotaIssue, "rate-limited");
+  assert.equal(row.maintenance.invalidCount, 0);
+  assert.equal(row.maintenance.nextCheckAt, new Date(initialTime + 7200000).toISOString());
+  assert.equal(Boolean(row.meta?.disabled), false);
+  const account = (await item.manager.snapshot()).accounts[0];
+  assert.equal(account.auth.status, "verified");
+  assert.equal(account.provider.state, "eligible");
+  assert.equal(account.imageQuota, null);
+  assert.equal(account.maintenance.quotaIssue, "rate-limited");
+  assert.equal((await item.maintenance.status()).summary.healthy, 1);
+  await item.maintenance.run();
+  assert.equal(item.calls(), 1);
+  item.advance(7200000);
+  item.outcome({ status: "healthy", imageQuota: 3 });
+  await item.maintenance.run();
+  row = await item.row();
+  assert.equal(row.maintenance.quotaIssue, null);
+  assert.equal(row.maintenance.failures, 0);
+  assert.equal((await item.manager.snapshot()).accounts[0].imageQuota, 3);
 });
 
 test("unknown quota, mismatched identity, absent credentials and transient errors never imply invalidity", async () => {
