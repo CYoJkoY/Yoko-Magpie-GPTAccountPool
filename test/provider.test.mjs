@@ -412,12 +412,12 @@ test("web sessions cannot advertise Codex models or send Responses", async conte
   } });
   const snapshot = await createManager(root, { now: () => initialTime }).snapshot();
   assert.equal(snapshot.accounts[0].provider.state, "web-session-only");
-  await assert.rejects(hooks.provider.models({}, { auth }), error => error.code === "codex_authorization_required");
+  await assert.rejects(hooks.provider.models({}, { auth }), error => error.code === "web_session_required");
   const options = await loader(hooks);
   const response = await options.fetch(`${codexBase}/responses`, request({ model: "web-model", stream: false }));
   assert.equal(response.status, 403);
   assert.equal((await response.json()).error.code, "codex_authorization_required");
-  assert.deepEqual(paths, []);
+  assert.deepEqual(paths, ["/backend-api/me"]);
   assert.deepEqual((await readVault(root)).rows[0].credentials, credentials);
 });
 
@@ -485,6 +485,7 @@ test("model catalogs are invalidated when the selected token changes without a v
   const root = await fixture(context, [account("web@example.org", credentials)]);
   const tokens = [];
   const hooks = createPoolProvider(root, { now: () => now, fetcher: async (url, init) => {
+    if (new URL(url).pathname === "/backend-api/me") return new Response("Unauthorized", { status: 401 });
     assert.equal(new URL(url).pathname, "/backend-api/codex/models");
     const token = init.headers.get("authorization");
     tokens.push(token);
@@ -492,7 +493,7 @@ test("model catalogs are invalidated when the selected token changes without a v
   } });
   assert.deepEqual(Object.keys(await hooks.provider.models({}, { auth })).sort(), ["gpt-image-2", "oauth-model"]);
   now += 6000;
-  await assert.rejects(hooks.provider.models({}, { auth }), error => error.code === "no_eligible_accounts");
+  await assert.rejects(hooks.provider.models({}, { auth }), error => error.code === "web_session_required");
   assert.deepEqual(tokens, ["Bearer short-oauth-access"]);
   const options = await loader(hooks);
   assert.notEqual((await options.fetch(`${codexBase}/responses`, request({ model: "oauth-model" }))).status, 200);

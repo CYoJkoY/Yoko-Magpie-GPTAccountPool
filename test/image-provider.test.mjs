@@ -13,15 +13,17 @@ const initialTime = Date.parse("2026-12-01T12:00:00Z");
 const auth = { type: "api", key: poolMarker };
 const model = (slug, extra = {}) => ({ slug, context_window: 128000, max_output_tokens: 16000,
   input_modalities: ["text", "image"], base_instructions: `Instructions for ${slug}`, ...extra });
-const png = "iVBORw0KGgo=";
-const finished = (extra = {}) => new Response(`data: ${JSON.stringify({ type: "response.completed", response: {
-    id: "resp_image", created_at: 1234567890, status: "completed", output: [{ type: "image_generation_call",
-    status: "completed", result: png, output_format: "png", revised_prompt: "A synthetic picture" }], ...extra } })}\n\n`,
-{ headers: { "Content-Type": "text/event-stream", "Set-Cookie": "must-not-forward" } });
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=";
+const codexToken = "codex-image-fixture-token";
+const webToken = "web-image-fixture-token";
+const webBase = "https://chatgpt.com/backend-api";
+const finished = (extra = {}) => Response.json({ created: 1234567890,
+  data: [{ b64_json: png, revised_prompt: "A synthetic picture" }], ...extra },
+{ headers: { "Set-Cookie": "must-not-forward" } });
 const generation = (extra = {}) => ({ method: "POST", headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ model: "gpt-image-2", prompt: "A synthetic picture", ...extra }) });
 
-async function fixture(context, items = [model("gpt-5.4-mini")], respond = finished) {
+async function fixture(context, items = [model("gpt-5.4-mini")], respond = finished, webRespond) {
   const root = await mkdtemp(join(tmpdir(), "gptfree-images-"));
   context.after(async () => {
     await flushProviderStats(root);
@@ -30,20 +32,51 @@ async function fixture(context, items = [model("gpt-5.4-mini")], respond = finis
   });
   await changeVault(root, (await readVault(root)).revision, rows => {
     rows.push({ email: "image-test@example.org", group: "normal", meta: { disabled: false, tags: [], note: "" },
-      addedAt: new Date(initialTime).toISOString(), credentials: { accessToken: "synthetic-image-access" } });
+      addedAt: new Date(initialTime).toISOString(), credentials: { accessToken: codexToken } });
     return { changed: 1 };
   });
   const requests = [];
   const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
     requests.push({ url: String(url), ...init });
-    if (String(url).includes("/models?")) return Response.json({ models: items });
-    return respond();
+    const address = String(url);
+    if (address.startsWith(`${codexBase}/models?`)) return Response.json({ models: items });
+    if ([`${codexBase}/images/generations`, `${codexBase}/images/edits`].includes(address)) return respond();
+    if (webRespond) return webRespond(address, init);
+    if (address === `${webBase}/me`) return Response.json({ email: "image-test@example.org" });
+    if (address === `${webBase}/conversation/init`) return Response.json({});
+    if (address === `${webBase}/models`) return Response.json({ models: items });
+    assert.fail(`Unexpected upstream request: ${address}`);
   } });
   const options = await hooks.auth.loader(async () => auth);
   return { hooks, options, requests, root };
 }
 
-test("chat discovery exposes one Magpie-recognized hosted drawing model", async context => {
+async function webOnly(root, maintenance = { status: "healthy", imageQuota: 5 }) {
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows[0].credentials = { webAccessToken: webToken, webAccountId: "web-fixture-account",
+      webExpiresAt: new Date(initialTime + 60000).toISOString() };
+    rows[0].maintenance = maintenance;
+    return { changed: 1 };
+  });
+}
+
+function webResponse(address) {
+  if (address === `${webBase}/me`) return Response.json({ email: "image-test@example.org" });
+  if (address === `${webBase}/conversation/init`) return Response.json({ default_model_slug: "web-vision",
+    limits_progress: [{ feature_name: "image_gen" }] });
+  if (address === `${webBase}/models`) return Response.json({ models: [{ slug: "web-vision" }] });
+  if (address === `${webBase}/sentinel/chat-requirements`) return Response.json({ token: "fixture-requirements-token" });
+  if (address === `${webBase}/f/conversation/prepare`) return Response.json({ conduit_token: "fixture-conduit-token" });
+  if (address === `${webBase}/f/conversation`) return new Response(`data: ${JSON.stringify({ conversation_id: "conversation-fixture",
+    message: { content: { content_type: "multimodal_text", parts: [
+      { content_type: "image_asset_pointer", asset_pointer: "file-service://file-generated" }] } } })}\n\ndata: [DONE]\n\n`,
+  { headers: { "Content-Type": "text/event-stream" } });
+  if (address === `${webBase}/files/file-generated/download`) return Response.json({ download_url: "https://files.oaiusercontent.com/generated.png" });
+  if (address === "https://files.oaiusercontent.com/generated.png") return new Response(Buffer.from(png, "base64"), { headers: { "Content-Type": "image/png" } });
+  assert.fail(`Unexpected web request: ${address}`);
+}
+
+test("chat discovery exposes an independent Magpie-recognized Images model", async context => {
   const { hooks } = await fixture(context, [model("gpt-5.4-mini"), model("vision-text"),
     model("upstream-image", { output_modalities: ["image"] }), model("upstream-mixed", { output_modalities: ["text", "image"] })]);
   const models = await hooks.provider.models({}, { providerID, auth });
@@ -53,23 +86,25 @@ test("chat discovery exposes one Magpie-recognized hosted drawing model", async 
   assert.deepEqual(models["gpt-image-2"].modalities, { input: ["text", "image"], output: ["image"] });
   assert.deepEqual(models["gpt-image-2"].capabilities.output, { text: false, image: true });
   assert.equal(models["gpt-image-2"].api.npm, "@ai-sdk/openai-compatible");
-  assert.match(models["gpt-image-2"].name, /托管绘图/);
+  assert.match(models["gpt-image-2"].name, /Codex/);
+  assert.deepEqual(models["gpt-image-2"].limit, { context: 0, output: 0 });
+  assert.equal(models["gpt-image-web"], undefined);
   assert.equal(models["gpt-image-1.5"], undefined);
 });
 
-test("valid web sessions never become Codex drawing credentials, even with a successful catalog", async context => {
+test("web-only discovery exposes its own image model but never authorizes Codex images", async context => {
   const { hooks, options, requests, root } = await fixture(context, [
     model("gpt-reserve", { visibility: "hide" }), model("gpt-6-luna", { visibility: "list" }),
-    model("gpt-5.6-luna", { visibility: "list" }), model("codex-auto-review", { visibility: "hide" })]);
-  const credentials = { webAccessToken: "synthetic-valid-web-session", webAccountId: "synthetic-account",
-    webExpiresAt: new Date(initialTime + 60000).toISOString() };
-  await changeVault(root, (await readVault(root)).revision, rows => {
-    rows[0].credentials = credentials;
-    rows[0].maintenance = { status: "healthy", imageQuota: 5 };
-    return { changed: 1 };
-  });
+    model("gpt-5.6-luna", { visibility: "list" }), model("codex-auto-review", { visibility: "hide" })], finished, webResponse);
+  await webOnly(root);
   const before = await readVault(root);
-  await assert.rejects(hooks.provider.models({}, { auth }), error => error.code === "codex_authorization_required");
+  const models = await hooks.provider.models({}, { auth });
+  assert.deepEqual(Object.keys(models), ["gpt-image-web"]);
+  assert.deepEqual(models["gpt-image-web"].modalities, { input: ["text"], output: ["image"] });
+  assert.equal(models["gpt-image-web"].attachment, false);
+  assert.equal(models["gpt-image-web"].capabilities.input.image, false);
+  assert.deepEqual(requests.map(item => [item.url, item.method]), [
+    [`${webBase}/me`, "GET"], [`${webBase}/conversation/init`, "POST"], [`${webBase}/models`, "GET"]]);
   for (const endpoint of ["generations", "edits"]) {
     const response = await options.fetch(`${codexBase}/images/${endpoint}`, generation(endpoint === "edits" ?
       { image: `data:image/png;base64,${png}` } : {}));
@@ -77,24 +112,24 @@ test("valid web sessions never become Codex drawing credentials, even with a suc
     const error = (await response.json()).error;
     assert.equal(error.code, "codex_authorization_required");
     assert.match(error.message, /Codex OAuth/);
-    assert.equal(error.message.includes(credentials.webAccessToken), false);
+    assert.equal(error.message.includes(webToken), false);
   }
-  assert.deepEqual(requests, []);
+  assert.equal(requests.length, 3);
+  assert.ok(requests.every(item => !item.url.startsWith(codexBase)));
   assert.deepEqual(await readVault(root), before);
 });
 
-test("drawing discovery requires a visible non-Codex conversation route", () => {
-  for (const items of [[model("gpt-5.3-codex")], [model("gpt-5.4-mini", { visibility: "hidden" })]]) {
+test("drawing model discovery never selects or inherits a conversation route", () => {
+  for (const items of [[], [model("gpt-5.3-codex")], [model("gpt-5.4-mini", { visibility: "hidden" })],
+    [model("arbitrary-conversation-model", { base_instructions: "Never inherit this prompt" })]]) {
     const models = Object.fromEntries(items.filter(item => item.visibility !== "hidden").map(item => [item.slug, { limit: { context: 1000 } }]));
-    assert.equal(imageCatalog(models, items, codexBase).size, 0);
-    assert.equal(models["gpt-image-2"], undefined);
+    assert.equal(imageCatalog(models, items, codexBase).get("gpt-image-2"), "gpt-image-2");
+    assert.deepEqual(models["gpt-image-2"].limit, { context: 0, output: 0 });
+    assert.equal(models["gpt-image-2"].instructions, undefined);
   }
-  const items = [model("gpt-5.2", { supported_tools: [] }), model("gpt-5.4-mini")];
-  const models = Object.fromEntries(items.map(item => [item.slug, { limit: { context: 1000 } }]));
-  assert.equal(imageCatalog(models, items, codexBase).get("gpt-image-2"), "gpt-5.2");
 });
 
-test("image generations route once through the selected account's Responses image tool", async context => {
+test("image generations use dedicated Images JSON without discovering conversation models", async context => {
   const { options, requests } = await fixture(context);
   const response = await options.fetch(`${codexBase}/images/generations`, generation({ quality: "high", size: "1024x1024", n: 1 }));
   assert.equal(response.status, 200);
@@ -103,14 +138,34 @@ test("image generations route once through the selected account's Responses imag
   assert.deepEqual(await response.json(), { created: 1234567890, data: [{ b64_json: png, revised_prompt: "A synthetic picture" }] });
   const posts = requests.filter(item => item.method === "POST");
   assert.equal(posts.length, 1);
-  assert.equal(posts[0].url, `${codexBase}/responses`);
+  assert.equal(requests.length, 1);
+  assert.equal(posts[0].url, `${codexBase}/images/generations`);
   const body = JSON.parse(posts[0].body);
-  assert.equal(body.model, "gpt-5.4-mini");
-  assert.equal(body.instructions, "Instructions for gpt-5.4-mini");
-  assert.equal(body.store, false);
-  assert.equal(body.stream, true);
-  assert.deepEqual(body.tool_choice, { type: "image_generation" });
-  assert.deepEqual(body.tools, [{ type: "image_generation", action: "generate", model: "gpt-image-2", quality: "high", size: "1024x1024" }]);
+  assert.deepEqual(body, { model: "gpt-image-2", prompt: "A synthetic picture", n: 1, quality: "high", size: "1024x1024" });
+  const headers = new Headers(posts[0].headers);
+  assert.equal(headers.get("authorization"), `Bearer ${codexToken}`);
+  assert.equal(headers.get("accept"), "application/json");
+  assert.equal(headers.get("content-type"), "application/json");
+  assert.equal(headers.get("originator"), "codex_cli_rs");
+  assert.match(headers.get("user-agent"), /codex_cli_rs/);
+  assert.equal(headers.has("openai-beta"), false);
+  const requestId = headers.get("x-codex-imagegen-request-id");
+  const turnId = headers.get("x-codex-image-turn-id");
+  for (const value of [requestId, turnId]) assert.match(value, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.notEqual(requestId, turnId);
+  assert.equal(posts[0].redirect, "error");
+  assert.equal(posts[0].credentials, "omit");
+});
+
+test("arbitrary, hidden or absent conversation models cannot change the Images model or prompt", async context => {
+  for (const items of [[], [model("gpt-5.3-codex")], [model("gpt-5.4-mini", { visibility: "hidden" })],
+    [model("different-conversation-model", { base_instructions: "Unrelated conversation instructions" })]]) {
+    const { options, requests } = await fixture(context, items);
+    const response = await options.fetch(`${codexBase}/images/generations`, generation());
+    assert.equal(response.status, 200);
+    assert.deepEqual(requests.map(item => item.url), [`${codexBase}/images/generations`]);
+    assert.deepEqual(JSON.parse(requests[0].body), { model: "gpt-image-2", prompt: "A synthetic picture", n: 1 });
+  }
 });
 
 test("image response_format=url returns an inline URL without uploading or downloading", async context => {
@@ -118,10 +173,10 @@ test("image response_format=url returns an inline URL without uploading or downl
   const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-2", response_format: "url" }));
   assert.equal(response.status, 200);
   assert.equal((await response.json()).data[0].url, `data:image/png;base64,${png}`);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 1);
 });
 
-test("multipart image edits preserve uploaded bytes and use the edit action", async context => {
+test("multipart image edits preserve uploaded bytes in dedicated Images JSON", async context => {
   const { options, requests } = await fixture(context);
   const form = new FormData();
   form.set("model", "gpt-image-2");
@@ -132,15 +187,18 @@ test("multipart image edits preserve uploaded bytes and use the edit action", as
   const response = await options.fetch(`${codexBase}/images/edits`, { method: "POST", body: form });
   assert.equal(response.status, 200);
   const body = JSON.parse(requests.find(item => item.method === "POST").body);
-  assert.equal(body.tools[0].action, "edit");
-  assert.equal(body.tools[0].output_format, "webp");
-  assert.deepEqual(body.input[0].content[1], { type: "input_image", image_url: `data:image/png;base64,${png}` });
+  assert.deepEqual(requests.map(item => item.url), [`${codexBase}/images/edits`]);
+  assert.deepEqual(body, { model: "gpt-image-2", prompt: "Edit this synthetic picture", n: 1,
+    output_format: "webp", images: [{ image_url: `data:image/png;base64,${png}` }] });
 });
 
 test("JSON image edits accept inline references but never fetch external URLs", async context => {
   const { options, requests } = await fixture(context);
   const good = await options.fetch(`${codexBase}/images/edits`, generation({ image: `data:image/png;base64,${png}` }));
   assert.equal(good.status, 200);
+  assert.deepEqual(requests.map(item => item.url), [`${codexBase}/images/edits`]);
+  assert.deepEqual(JSON.parse(requests[0].body), { model: "gpt-image-2", prompt: "A synthetic picture", n: 1,
+    images: [{ image_url: `data:image/png;base64,${png}` }] });
   const before = requests.length;
   const bad = await options.fetch(`${codexBase}/images/edits`, generation({ image: "https://example.org/private.png" }));
   assert.equal(bad.status, 400);
@@ -160,36 +218,116 @@ test("invalid drawing options are rejected before accessing the account or upstr
 test("drawing endpoints and text endpoints cannot be silently substituted", async context => {
   const { options, requests } = await fixture(context);
   const wrongImage = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-5.4-mini" }));
-  assert.equal(wrongImage.status, 403);
-  const wrongText = await options.fetch(`${codexBase}/responses`, { method: "POST", body: JSON.stringify({ model: "gpt-image-2", input: "test" }) });
-  assert.equal(wrongText.status, 400);
+  assert.equal(wrongImage.status, 400);
+  for (const name of ["gpt-image-1.5", "unknown-image-model"]) {
+    assert.equal((await options.fetch(`${codexBase}/images/generations`, generation({ model: name }))).status, 400);
+  }
+  for (const name of ["gpt-image-2", "gpt-image-web"]) {
+    const wrongText = await options.fetch(`${codexBase}/responses`, { method: "POST", body: JSON.stringify({ model: name, input: "test" }) });
+    assert.equal(wrongText.status, 400);
+  }
   for (const url of [`${codexBase}-other/images/generations`, `${codexBase}/images/generations?debug=1`,
     "https://example.org/backend-api/codex/images/generations"]) {
     assert.equal((await options.fetch(url, generation())).status, 400);
   }
-  assert.equal(requests.filter(item => item.method === "POST").length, 0);
+  assert.equal(requests.length, 0);
 });
 
 test("missing, incomplete and invalid images fail once rather than silently succeeding", async context => {
-  for (const extra of [{ output: [] }, { status: "incomplete" },
-    { output: [{ type: "image_generation_call", status: "failed", result: png }] },
-    { output: [{ type: "image_generation_call", status: "completed", result: "not-a-base64-image" }] }]) {
+  for (const extra of [{ data: [] }, { data: undefined }, { data: [{}] },
+    { data: [{ b64_json: "not-a-base64-image" }] }, { data: [{ b64_json: Buffer.from("not an image").toString("base64") }] },
+    { data: undefined, status: "completed", output: [{ type: "image_generation_call", status: "completed", result: png }] }]) {
     const { options, requests } = await fixture(context, undefined, () => finished(extra));
     const response = await options.fetch(`${codexBase}/images/generations`, generation());
     assert.equal(response.status, 502);
     assert.equal((await response.json()).error.code, "image_generation_failed");
     assert.equal(requests.filter(item => item.method === "POST").length, 1);
+    assert.deepEqual(requests.map(item => item.url), [`${codexBase}/images/generations`]);
   }
 });
 
 test("upstream image permission failures are sanitized, cooled and not retried", async context => {
-  const { options, requests } = await fixture(context, undefined, () => new Response("synthetic-image-access private detail", { status: 403 }));
+  const { options, requests } = await fixture(context, undefined, () => new Response("fixture-private-image-access detail", { status: 403 }));
   const first = await options.fetch(`${codexBase}/images/generations`, generation());
   assert.equal(first.status, 403);
-  assert.doesNotMatch(await first.text(), /synthetic-image-access|private detail/);
+  assert.doesNotMatch(await first.text(), /fixture-private-image-access|private detail/);
   const second = await options.fetch(`${codexBase}/images/generations`, generation());
   assert.equal(second.status, 429);
   assert.equal(requests.filter(item => item.method === "POST").length, 1);
+  assert.deepEqual(requests.map(item => item.url), [`${codexBase}/images/generations`]);
+});
+
+test("web-only generation uses web discovery, conversation and file retrieval without entering Codex", async context => {
+  const { hooks, options, requests, root } = await fixture(context, [], finished, webResponse);
+  await webOnly(root);
+  const models = await hooks.provider.models({}, { auth });
+  assert.deepEqual(Object.keys(models), ["gpt-image-web"]);
+  const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web", response_format: "url" }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal((await response.json()).data[0].url, `data:image/png;base64,${png}`);
+  assert.deepEqual(requests.map(item => item.url), [`${webBase}/me`, `${webBase}/conversation/init`, `${webBase}/models`,
+    `${webBase}/sentinel/chat-requirements`, `${webBase}/f/conversation/prepare`, `${webBase}/f/conversation`,
+    `${webBase}/files/file-generated/download`, "https://files.oaiusercontent.com/generated.png"]);
+  for (const request of requests.filter(item => item.url.startsWith(webBase))) {
+    const headers = new Headers(request.headers);
+    assert.equal(headers.get("authorization"), `Bearer ${webToken}`);
+    assert.equal(headers.has("x-codex-imagegen-request-id"), false);
+    assert.equal(headers.has("x-codex-image-turn-id"), false);
+  }
+  const conversation = JSON.parse(requests.find(item => item.url === `${webBase}/f/conversation`).body);
+  assert.equal(conversation.model, "web-vision");
+  assert.deepEqual(conversation.messages[0].content.parts, ["A synthetic picture"]);
+  assert.equal(new Headers(requests.at(-1).headers).has("authorization"), false);
+  assert.ok(requests.every(item => !item.url.startsWith(codexBase)));
+});
+
+test("plain conversation discovery never becomes implicit web image capability", async context => {
+  const { hooks, options, requests, root } = await fixture(context);
+  await webOnly(root);
+  await assert.rejects(hooks.provider.models({}, { auth }), error => error.code === "web_image_capability_unavailable");
+  const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).error.code, "web_image_capability_unavailable");
+  assert.ok(requests.length >= 3);
+  assert.ok(requests.every(item => [`${webBase}/me`, `${webBase}/conversation/init`, `${webBase}/models`].includes(item.url)));
+});
+
+test("web model capabilities can explicitly enable independent drawing discovery", async context => {
+  const { hooks, requests, root } = await fixture(context, [], finished, address => {
+    if (address === `${webBase}/me`) return Response.json({ email: "image-test@example.org" });
+    if (address === `${webBase}/conversation/init`) return Response.json({});
+    if (address === `${webBase}/models`) return Response.json({ models: [{ slug: "web-image-capable", capabilities: { image_gen: true } }] });
+    assert.fail(`Unexpected upstream request: ${address}`);
+  });
+  await webOnly(root);
+  const models = await hooks.provider.models({}, { auth });
+  assert.deepEqual(Object.keys(models), ["gpt-image-web"]);
+  assert.deepEqual(requests.map(item => item.url), [`${webBase}/me`, `${webBase}/conversation/init`, `${webBase}/models`]);
+});
+
+test("web verification pauses discovery and generation with the specific web error and no Codex fallback", async context => {
+  const { hooks, options, requests, root } = await fixture(context, [], finished, () =>
+    new Response("<html>Complete verification</html>", { status: 403, headers: { "Content-Type": "text/html", "cf-mitigated": "challenge" } }));
+  await webOnly(root);
+  await assert.rejects(hooks.provider.models({}, { auth }), error => error.code === "web_verification_required");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+    assert.equal(response.status, 403);
+    const error = (await response.json()).error;
+    assert.equal(error.code, "web_verification_required");
+    assert.doesNotMatch(error.message, /Codex OAuth|codex_authorization_required/);
+  }
+  assert.deepEqual(requests.map(item => item.url), [`${webBase}/me`]);
+});
+
+test("known web verification state blocks requests before contacting either upstream", async context => {
+  const { options, requests, root } = await fixture(context);
+  await webOnly(root, { status: "blocked", credentialSource: "web", quotaIssue: "verification-required" });
+  const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).error.code, "web_verification_required");
+  assert.equal(requests.length, 0);
 });
 
 test("expanded image payloads and aborted conversions remain bounded", async () => {
