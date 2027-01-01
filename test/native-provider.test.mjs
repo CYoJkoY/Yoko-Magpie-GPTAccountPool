@@ -47,7 +47,7 @@ globalThis.fetch = async (input, init) => {
   if (url === 'https://auth.openai.com/oauth/token') return Response.json({ access_token: 'synthetic-access', refresh_token: 'synthetic-rotation', expires_in: 3600,
     id_token: jwt({ email: 'synthetic@example.org', email_verified: true, 'https://api.openai.com/auth': { chatgpt_account_id: 'synthetic-account' } }) });
   if (new Headers(init?.headers).get("authorization") !== "Bearer synthetic-access") throw new Error("Incorrect synthetic authorization");
-  if (url.startsWith(${JSON.stringify(`${codexBase}/models?`)})) return Response.json({ models: [{ slug: "synthetic-codex", supported_in_api: false, visibility: "list", context_window: 128000, input_modalities: ["text"] }] });
+  if (url.startsWith(${JSON.stringify(`${codexBase}/models?`)})) return Response.json({ models: [{ slug: "synthetic-codex", supported_in_api: false, visibility: "list", context_window: 128000, input_modalities: ["text"] }, { slug: "gpt-6-luna", visibility: "list", context_window: 128000, input_modalities: ["text", "image"] }] });
   if (url === ${JSON.stringify(`${codexBase}/responses`)}) return new Response('data: {"type":"response.completed","response":{"id":"synthetic-response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Synthetic native reply"}]}]}}\\n\\n', { headers: { "Content-Type": "text/event-stream" } });
   throw new Error("Unexpected external request blocked");
 };
@@ -110,6 +110,11 @@ await import(${JSON.stringify(pathToFileURL(resolve(hostPath)).href)});
   assert.match(pool.accountId, /1 个已登记账号$/);
   assert.equal(pool.single, true);
   assert.ok(pool.models.some(value => value.id === "synthetic-codex"));
+  const drawing = pool.models.find(value => value.id === "gpt-image-2");
+  assert.ok(drawing);
+  assert.deepEqual(drawing.outputs, ["image"]);
+  assert.equal(drawing.outputsSaid, true);
+  assert.equal(drawing.npm, "@ai-sdk/openai-compatible");
   const loaded = (await rpc("load", { provider: providerID })).result;
   assert.equal(loaded.fetch, true);
   const reply = await rpc("fetch", { provider: providerID, model: "synthetic-codex", npm: "@ai-sdk/openai", url: `${codexBase}/responses`,

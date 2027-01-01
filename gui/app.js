@@ -267,7 +267,7 @@ function clearFilters() {
 function display(next) {
   snapshot = next;
   const ready = next.accounts.filter(row => row.provider?.state === "eligible").length;
-  byId("poolReadiness").textContent = next.accounts.length ? `已登记 ${next.accounts.length} 个账号 · ${ready} 个具备本地调用条件。${ready ? "请在供应商状态中验证模型。" : "先登录取得网页访问令牌、选择下方官方授权，或为已暂停账号恢复调用。"}` : "还没有账号。可导入账号并登录，或点击右侧按钮完成官方授权，账号会自动加入加密号池。";
+  byId("poolReadiness").textContent = next.accounts.length ? `已登记 ${next.accounts.length} 个账号 · ${ready} 个具备本地调用条件。${ready ? "请在供应商状态中验证模型。" : "请选择下方官方 Codex 授权，或为已暂停账号恢复调用；网页会话只用于网页额度查询。"}` : "还没有账号。可导入账号并完成 Codex 授权，或点击右侧按钮完成官方授权，账号会自动加入加密号池。";
   recentRows.clear();
   const tags = new Set(snapshot.accounts.flatMap(row => row.meta.tags));
   const current = byId("tag").value;

@@ -24,11 +24,11 @@ test("web quota outcomes neither verify nor invalidate existing Codex credential
     assert.equal(authorizationSummary({ ...row, maintenance: verified }, initialTime).status, "verified");
     const invalid = { ...maintenance, authorization: { status: "identity-mismatch" } };
     assert.equal(authorizationSummary({ ...row, maintenance: invalid }, initialTime).status, "identity-mismatch");
-    assert.equal(accountEligibility({ ...row, maintenance: invalid }, initialTime), "eligible");
-    assert.equal(providerCredentials({ ...row, maintenance: invalid }, initialTime).accessToken, credentials.webAccessToken);
+    assert.equal(accountEligibility({ ...row, maintenance: invalid }, initialTime), "invalid");
+    assert.equal(providerCredentials({ ...row, maintenance: invalid }, initialTime), undefined);
   }
   assert.equal(accountEligibility({ ...row, credentials: { webAccessToken: "synthetic-web" },
-    maintenance: { credentialSource: "web", status: "healthy" } }, initialTime), "eligible");
+    maintenance: { credentialSource: "web", status: "healthy" } }, initialTime), "web-session-only");
 });
 
 test("authorization summaries separate imported fields, official authorization, expiry and renewal", () => {

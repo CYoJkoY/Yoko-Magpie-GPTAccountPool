@@ -57,6 +57,32 @@ test("chat discovery exposes one Magpie-recognized hosted drawing model", async 
   assert.equal(models["gpt-image-1.5"], undefined);
 });
 
+test("valid web sessions never become Codex drawing credentials, even with a successful catalog", async context => {
+  const { hooks, options, requests, root } = await fixture(context, [
+    model("gpt-reserve", { visibility: "hide" }), model("gpt-6-luna", { visibility: "list" }),
+    model("gpt-5.6-luna", { visibility: "list" }), model("codex-auto-review", { visibility: "hide" })]);
+  const credentials = { webAccessToken: "synthetic-valid-web-session", webAccountId: "synthetic-account",
+    webExpiresAt: new Date(initialTime + 60000).toISOString() };
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows[0].credentials = credentials;
+    rows[0].maintenance = { status: "healthy", imageQuota: 5 };
+    return { changed: 1 };
+  });
+  const before = await readVault(root);
+  await assert.rejects(hooks.provider.models({}, { auth }), error => error.code === "codex_authorization_required");
+  for (const endpoint of ["generations", "edits"]) {
+    const response = await options.fetch(`${codexBase}/images/${endpoint}`, generation(endpoint === "edits" ?
+      { image: `data:image/png;base64,${png}` } : {}));
+    assert.equal(response.status, 403);
+    const error = (await response.json()).error;
+    assert.equal(error.code, "codex_authorization_required");
+    assert.match(error.message, /Codex OAuth/);
+    assert.equal(error.message.includes(credentials.webAccessToken), false);
+  }
+  assert.deepEqual(requests, []);
+  assert.deepEqual(await readVault(root), before);
+});
+
 test("drawing discovery requires a visible non-Codex conversation route", () => {
   for (const items of [[model("gpt-5.3-codex")], [model("gpt-5.4-mini", { visibility: "hidden" })]]) {
     const models = Object.fromEntries(items.filter(item => item.visibility !== "hidden").map(item => [item.slug, { limit: { context: 1000 } }]));
