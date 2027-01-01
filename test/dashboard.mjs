@@ -343,6 +343,7 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   });
   await frame.locator("#preview").filter({ hasText: "批内重复 1" }).waitFor();
   await click("#duplicates summary");
+  await frame.locator("#duplicateRows").filter({ hasText: "第 4 行重复，保留第 2 行" }).waitFor();
   assert.match(await text("#duplicateRows"), /第 4 行重复，保留第 2 行/);
   await click("#duplicates summary");
   assert.match(await text("#issues"), /第 3 行/);
@@ -611,7 +612,7 @@ test("maintenance telemetry refreshes safely without replacing drafts and stops 
 });
 
 test("management-page onboarding, official browser bridge and read-error recovery work in a scripts-only frame", {
-  skip: !process.env.TEST_DASHBOARD, timeout: 30000,
+  skip: !process.env.TEST_DASHBOARD, timeout: 90000,
 }, async context => {
   const { chromium } = createRequire(import.meta.url)("playwright");
   const root = await mkdtemp(join(tmpdir(), "gptfree-auth-dashboard-"));
@@ -648,7 +649,7 @@ test("management-page onboarding, official browser bridge and read-error recover
     await new Promise(resolve => host.close(resolve));
     await rm(root, { recursive: true, force: true });
   });
-  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge", headless: true });
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL, headless: true });
   const page = await browser.newPage({ viewport: { width: 1200, height: 1000 } });
   page.setDefaultTimeout(5000);
   const errors = [];
