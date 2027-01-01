@@ -1,6 +1,6 @@
 import { credentialSummary, decodeFile, firstColumn, maskedEmail, maxBytes, parseBatch } from "./import-format.mjs";
 import { authorizationLabels, maintenanceLabels, setupMaintenance } from "./maintenance-ui.js";
-import { quotaIssues } from "./image-quota.mjs";
+import { quotaAccessLabels, quotaIssues } from "./image-quota.mjs";
 import { providerLabels, setupProvider } from "./provider-ui.js";
 import { setupAuthorization } from "./authorization-ui.js";
 
@@ -180,7 +180,11 @@ function renderRow(row) {
   quota.append(element("strong", value, needsReview(row) ? "flag" : ""));
   if (row.maintenance?.status === "quota-unknown") {
     quota.append(element("small", quotaIssues[row.maintenance.quotaIssue] || "生图余额未知，不代表余额为零"));
-  } else if (row.auth?.status === "authorization-required") quota.append(element("small", "缺少官方授权，尚无法查询余额"));
+  } else if (!hasQuota(row)) {
+    const fields = row.auth?.fields || [];
+    const method = fields.includes("sessionToken") ? "session" : fields.includes("accessToken") ? "token" : "missing";
+    quota.append(element("small", quotaAccessLabels[method]));
+  }
   if (row.quotaCheckedAt) quota.append(element("small", date(row.quotaCheckedAt)));
   if (row.quotaState === "blocked") {
     quota.append(element("small", `受限至 ${date(Math.max(Date.parse(row.limitedUntil) || 0, Date.parse(row.cooldownUntil) || 0))}`));

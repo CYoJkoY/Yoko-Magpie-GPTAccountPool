@@ -1,9 +1,9 @@
-export const maintenanceLabels = { healthy: "已验证", limited: "额度用尽", "quota-unknown": "已验证 · 额度未知", "login-required": "需先完成官方授权",
+export const maintenanceLabels = { healthy: "已验证", limited: "额度用尽", "quota-unknown": "已验证 · 额度未知", "login-required": "缺少网页登录会话",
   "reauth-required": "需重新授权",
   invalid: "授权失效", "identity-mismatch": "账号与令牌不符", blocked: "访问被拦截", "rate-limited": "请求受限",
   "transient-error": "连接暂时失败", "unsupported-response": "响应格式不兼容" };
 
-export const authorizationLabels = { "authorization-required": "待官方授权", unverified: "令牌待验证", verified: "近期授权已验证",
+export const authorizationLabels = { "authorization-required": "待 Codex OAuth 授权", unverified: "令牌待验证", verified: "近期授权已验证",
   "refresh-due": "待官方令牌续期", expired: "访问令牌已过期 · 需授权", invalid: "授权已失效", "identity-mismatch": "授权邮箱不符", "reauth-required": "需重新官方授权" };
 
 export function setupMaintenance({ api, refresh }) {
@@ -70,6 +70,7 @@ export function setupMaintenance({ api, refresh }) {
       if (request !== generation || !dialog.open) return;
       showStatus(value);
       if (pollError) { pollError = false; error(""); }
+      if (touched && !value.running) { touched = false; await refresh(); }
       schedule(request, value.running ? 2000 : 10000);
     } catch (failure) {
       if (request === generation && dialog.open) {

@@ -200,6 +200,37 @@ test("manual quota queries work with maintenance disabled, coalesce requests and
   assert.equal(calls, 4);
 });
 
+test("session-only accounts with old login-required state can query quota while remaining unauthorized for Codex", async context => {
+  const item = await fixture(context, { enabled: false });
+  const saved = await readVault(item.root);
+  await changeVault(item.root, saved.revision, rows => {
+    rows[0].credentials = { sessionToken: "test-web-session" };
+    rows[0].maintenance = { status: "login-required", checkedAt: new Date(initialTime - 120000).toISOString() };
+    return { changed: 1 };
+  });
+  const before = (await item.manager.snapshot()).accounts[0];
+  assert.equal(before.auth.status, "authorization-required");
+  assert.equal(before.maintenance, null);
+  const requests = [];
+  const client = createMaintenanceClient({ now: () => initialTime, fetcher: async url => {
+    requests.push(url);
+    if (url.endsWith("/api/auth/session")) return response({ accessToken: "test-web-access", user: { email } });
+    assert.ok(url.endsWith("/conversation/init"));
+    return response({ limits_progress: [{ feature_name: "image_gen", remaining: 7 }] });
+  } });
+  const worker = item.worker({ client });
+  await worker.checkQuota();
+  const after = (await item.manager.snapshot()).accounts[0];
+  assert.equal(after.auth.status, "authorization-required");
+  assert.equal(after.quotaState, "available");
+  assert.equal(after.imageQuota, 7);
+  assert.equal(after.maintenance.status, "healthy");
+  assert.equal((await worker.status()).summary.quotaKnown, 1);
+  assert.equal((await worker.status()).summary.awaitingAuthorization, 0);
+  assert.equal(requests.length, 2);
+  assert.deepEqual((await item.row()).credentials, { sessionToken: "test-web-session" });
+});
+
 test("manual quota queries never remove, quarantine, resume accounts or rotate refresh tokens", async context => {
   for (const outcome of [{ status: "invalid", reason: "invalid-grant" }, { status: "healthy", imageQuota: 2 }]) {
     const item = await fixture(context, { enabled: false, invalidPolicy: "remove", invalidThreshold: 2, removeAfterDays: 1 });

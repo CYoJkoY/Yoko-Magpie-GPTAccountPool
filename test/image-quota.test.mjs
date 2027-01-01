@@ -6,6 +6,49 @@ import { createMaintenanceClient } from "../lib/maintenance-client.mjs";
 const account = { email: "quota@example.invalid", credentials: { accessToken: "test-access", accountId: "synthetic-workspace" } };
 const payload = (remaining, reset_after) => ({ limits_progress: [{ feature_name: "image_gen", remaining, reset_after }] });
 
+test("a matching web-session identity queries quota without OAuth or the separate identity endpoint", async () => {
+  const requests = [];
+  const client = createMaintenanceClient({ fetcher: async (url, init) => {
+    requests.push(url);
+    if (url.endsWith("/api/auth/session")) {
+      assert.equal(init.headers.Authorization, undefined);
+      return Response.json({ accessToken: "test-web-access", user: { email: ` ${account.email.toUpperCase()} ` } });
+    }
+    assert.ok(url.endsWith("/conversation/init"), "No identity or OAuth endpoint should be needed");
+    assert.equal(init.headers.Authorization, "Bearer test-web-access");
+    return Response.json(payload("7"));
+  } });
+  const credentials = { sessionToken: "test-web-session" };
+  const result = await client.maintain({ email: account.email, credentials }, {
+    refreshTokens: true, onRefresh: async () => assert.fail("Web quota must not persist or refresh OAuth tokens"),
+  });
+  assert.equal(result.status, "healthy");
+  assert.equal(result.imageQuota, 7);
+  assert.equal(result.refreshed, false);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(credentials, { sessionToken: "test-web-session" });
+});
+
+test("web-session quota checks retain identity, expiry and quota-permission protections without requiring OAuth", async () => {
+  for (const [kind, expected] of [["mismatch", "identity-mismatch"], ["malformed", "unsupported-response"],
+    ["expired", "reauth-required"], ["denied", "quota-unknown"]]) {
+    let queries = 0;
+    const client = createMaintenanceClient({ now: () => Date.parse("2026-12-01T12:00:00Z"), fetcher: async url => {
+      if (url.endsWith("/api/auth/session")) return Response.json({ accessToken: "test-web-access",
+        user: { email: kind === "mismatch" ? "other@example.invalid" : kind === "malformed" ? 42 : account.email },
+        ...(kind === "expired" ? { expires: "2026-12-01T11:59:00Z" } : {}) });
+      assert.ok(url.endsWith("/conversation/init"));
+      queries++;
+      return Response.json({ error: { code: "insufficient_scope" } }, { status: 403 });
+    } });
+    const result = await client.maintain({ email: account.email, credentials: { sessionToken: "test-web-session" } }, { refreshTokens: false });
+    assert.equal(result.status, expected, kind);
+    assert.equal(queries, kind === "denied" ? 1 : 0, kind);
+    assert.equal(result.imageQuota, undefined);
+    if (kind === "denied") assert.equal(result.quotaIssue, "insufficient-scope");
+  }
+});
+
 test("image quota accepts safe integer counts and numeric strings without coercing malformed or absent values to zero", () => {
   for (const value of [5, "5", " 5 ", "0005"]) assert.deepEqual(parseImageQuota(payload(value)), { status: "healthy", imageQuota: 5 });
   for (const value of [0, "0"]) assert.deepEqual(parseImageQuota(payload(value)), { status: "limited", imageQuota: 0 });
