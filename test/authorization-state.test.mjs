@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { authorizationSummary, credentialExpiration, refreshWindowMs, verificationLifetimeMs } from "../lib/account-credentials.mjs";
-import { accountEligibility } from "../lib/pool-runtime.mjs";
+import { accountEligibility, providerCredentials } from "../lib/pool-runtime.mjs";
 import { createManager } from "../lib/manager.mjs";
 import { changeVault, readVault } from "../lib/pool-vault.mjs";
 import { simulateMaintenance } from "../scripts/simulate-maintenance.mjs";
@@ -24,10 +24,11 @@ test("web quota outcomes neither verify nor invalidate existing Codex credential
     assert.equal(authorizationSummary({ ...row, maintenance: verified }, initialTime).status, "verified");
     const invalid = { ...maintenance, authorization: { status: "identity-mismatch" } };
     assert.equal(authorizationSummary({ ...row, maintenance: invalid }, initialTime).status, "identity-mismatch");
-    assert.equal(accountEligibility({ ...row, maintenance: invalid }, initialTime), "invalid");
+    assert.equal(accountEligibility({ ...row, maintenance: invalid }, initialTime), "eligible");
+    assert.equal(providerCredentials({ ...row, maintenance: invalid }, initialTime).accessToken, credentials.webAccessToken);
   }
   assert.equal(accountEligibility({ ...row, credentials: { webAccessToken: "synthetic-web" },
-    maintenance: { credentialSource: "web", status: "healthy" } }, initialTime), "missing-token");
+    maintenance: { credentialSource: "web", status: "healthy" } }, initialTime), "eligible");
 });
 
 test("authorization summaries separate imported fields, official authorization, expiry and renewal", () => {

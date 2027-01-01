@@ -28,7 +28,7 @@
       </nav>
     </header>
     <section class="onboarding" aria-labelledby="onboardingTitle">
-      <div><h2 id="onboardingTitle">先授权，再使用号池</h2><p id="poolReadiness" role="status">正在检查账号授权状态…</p><p class="muted">导入成功仅表示记录已保存，不代表可以对话。仅邮箱、密码或网页会话需要补充官方 Codex 授权。</p></div>
+      <div><h2 id="onboardingTitle">先登录，再使用号池</h2><p id="poolReadiness" role="status">正在检查账号授权状态…</p><p class="muted">导入成功仅表示记录已保存，不代表可以对话。可使用有效网页访问令牌或官方 Codex OAuth 授权；仅邮箱、密码或会话 Cookie 需先登录取得访问令牌。</p></div>
       <button id="authorizeAccount" class="primary">添加 / 重新授权账号</button>
     </section>
     <div id="notice" role="status" hidden></div>
@@ -77,13 +77,13 @@
     <div class="actions"><button id="reloadProvider" type="button">重读状态</button><button id="connectProvider" type="button" class="primary" disabled>重新接入并检查模型</button><button id="closeProvider" type="button">关闭</button></div>
     <details class="providerHelp"><summary>使用步骤与兼容范围</summary>
     <ol class="providerSteps">
-      <li>所有已登记账号都可以接入供应商。需要直接调用 Codex 时，请为账号补充有效 OAuth 授权；也可到 Magpie 供应商的登录选项选择<strong>官方设备码登录并加入号池（首次使用）</strong>，只在 <strong>auth.openai.com/codex/device</strong> 输入 Magpie 显示的设备码并完成授权。</li>
+      <li>所有已登记账号都可以接入供应商。获取模型及调用时，可使用已有的有效网页访问令牌，无需额外 OAuth；也可到 Magpie 供应商的登录选项选择<strong>官方设备码登录并加入号池（首次使用）</strong>，只在 <strong>auth.openai.com/codex/device</strong> 输入 Magpie 显示的设备码并完成授权。</li>
       <li>授权结果按实际登录邮箱加密保存。同邮箱已有记录会更新授权，不同邮箱会新增，暂停的账号不会自动启用。网页密码或网页登录成功本身不等于具备 Codex 权限。</li>
       <li>插件启动及账号变更后，会自动同步 <strong>GPTFree 账号池</strong> 的本地连接，不需要为每个账号再添加一个供应商。</li>
       <li>点击上方<strong>重新接入并检查模型</strong>，或到 Magpie 的<strong>设置 → 供应商</strong>检查模型列表。手动断开后可在这里重新接入。</li>
       <li>在聊天中选择此供应商返回的模型。若刚更新插件仍未出现供应商，请重新加载插件或重启 Magpie。</li>
     </ol>
-    <p class="hint">供应商标识：<code>gptfree-manager-pool</code>。目前接入 Codex / Responses，支持流式回复、工具调用和模型已声明的图片输入；不提供网页生图桥接。仅有邮箱、密码、TOTP 或网页会话的账号可以接入供应商，但不能直接调用 Codex 接口。</p>
+    <p class="hint">供应商标识：<code>gptfree-manager-pool</code>。目前接入 Codex / Responses，支持流式回复、工具调用和模型已声明的图片输入；不提供网页生图桥接。有效网页访问令牌和 Codex OAuth 令牌均可用于读取真实模型列表及请求，实际权限以上游返回为准。仅有邮箱、密码、TOTP 或会话 Cookie 时需先登录。</p>
     <p class="hint">请求前按需刷新已授权的令牌；“自动维护”中的令牌刷新开关同样生效。若出现人工验证或授权撤销，请重新授权，不会自动代输密码或绕过验证。插件不会在生成失败后换号重发；Magpie 自身的重试设置仍需单独检查。</p>
     </details>
   </dialog>
@@ -120,7 +120,7 @@
           <div>或拖放到这里<small>TXT · CSV · TSV · Markdown · JSON · JSONL</small></div>
         </div>
         <button id="replaceFile" type="button" hidden>用所选文件替换当前输入</button>
-        <details id="webSessionHelp"><summary>不做 Codex OAuth，如何接入网页额度？</summary><p>保存邮箱、密码和 2FA 不等于已登录。请在浏览器登录目标账号，再打开同一浏览器的 <code>https://chatgpt.com/api/auth/session</code>，将返回的完整 JSON 复制到下方。支持批量 JSON 数组或 JSONL，必须每个账号分别登录获取。</p><div class="actions"><button type="button" id="openChatGPT">打开 ChatGPT 官网</button><button type="button" id="openChatGPTSession">打开当前账号会话</button></div><p class="hint">若按钮被浏览器限制，请手动输入上面的官网地址。会话含敏感凭据，只粘贴到本地导入框，不要发到聊天或问题反馈。按邮箱匹配记录；查询时还会校验令牌身份。网页令牌单独加密保存，不授予 Codex 权限。过期后需重新登录导入。</p></details>
+        <details id="webSessionHelp"><summary>不做 Codex OAuth，如何接入网页额度？</summary><p>保存邮箱、密码和 2FA 不等于已登录。请在浏览器登录目标账号，再打开同一浏览器的 <code>https://chatgpt.com/api/auth/session</code>，将返回的完整 JSON 复制到下方。支持批量 JSON 数组或 JSONL，必须每个账号分别登录获取。</p><div class="actions"><button type="button" id="openChatGPT">打开 ChatGPT 官网</button><button type="button" id="openChatGPTSession">打开当前账号会话</button></div><p class="hint">若按钮被浏览器限制，请手动输入上面的官网地址。会话含敏感凭据，只粘贴到本地导入框，不要发到聊天或问题反馈。按邮箱匹配记录；查询时还会校验令牌身份。网页令牌单独加密保存，也可用于供应商模型发现和调用，实际权限由上游验证。过期后需重新登录导入。</p></details>
         <label>粘贴或编辑内容<textarea id="emails" rows="5" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="email----password----totp----access_token----refresh_token；可省略 2FA，也可保留空列"></textarea></label>
         <div id="columnChoice" hidden><p id="columnHint"></p><button id="keepEmails" type="button">只保留首列邮箱，丢弃其余列</button></div>
         <details id="formats"><summary>查看格式示例</summary><pre>email----password----totp----access_token----refresh_token
