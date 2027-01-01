@@ -51,7 +51,7 @@
       </div>
       <div id="bulk" hidden>
         <strong id="picked"></strong>
-        <button id="batchTags">批量标签</button><button id="move">调整分组</button><button id="pause">暂停</button><button id="resume">恢复</button><button id="remove" class="danger">移除</button><button id="clear">取消选择</button>
+        <button id="batchAuthorize">依次官方授权</button><button id="batchTags">批量标签</button><button id="move">调整分组</button><button id="pause">暂停</button><button id="resume">恢复</button><button id="remove" class="danger">移除</button><button id="clear">取消选择</button>
       </div>
       <div class="columns" id="head" hidden>
         <input type="checkbox" id="all" aria-label="全选当前页">
@@ -87,12 +87,14 @@
   <dialog id="authorizationModal" aria-labelledby="authorizationTitle" aria-describedby="authorizationIntro">
     <h2 id="authorizationTitle">官方 Codex 授权</h2>
     <p id="authorizationIntro">为你有权使用的账号授权。密码、验证码只在官方页面输入，不会提交到此管理页。授权按实际登录邮箱保存；不同邮箱会新增，同邮箱更新授权，不会自动恢复手动暂停的账号。</p>
+    <p id="authorizationQueue" role="status" hidden></p>
     <p id="authorizationStatus" role="status"></p>
     <p id="authorizationInstructions" class="deviceInstructions"></p>
     <button type="button" id="authorizationOpen" hidden>打开官方授权页</button>
     <p class="hint">官方地址：<code>https://auth.openai.com/codex/device</code>。若无法打开，请在浏览器手动输入此地址。设备码有效期为 15 分钟，请勿分享。</p>
     <p id="authorizationError" role="alert" hidden></p>
-    <div class="actions"><button type="button" id="authorizationCancel" hidden>取消授权</button><button type="button" id="authorizationReload">重读状态</button><button type="button" id="authorizationStart" class="primary">获取官方设备码</button><button type="button" id="authorizationClose">关闭窗口</button></div>
+    <div class="actions"><button type="button" id="authorizationCancel" hidden>取消授权</button><button type="button" id="authorizationSkip" hidden>跳过当前账号</button><button type="button" id="authorizationReload">重读状态</button><button type="button" id="authorizationStart" class="primary">获取官方设备码</button><button type="button" id="authorizationClose">关闭窗口</button></div>
+    <p class="hint">可选中列表中的账号建立授权队列。每项仍需你在官方页面完成登录确认；队列只接受与当前目标一致的邮箱，成功后自动保存并同步供应商。完成后点击下一项，不会自动批量提交密码或验证码。</p>
     <p class="hint">关闭窗口不会取消已发起的授权，可在同一管理页重新打开查看。刷新整个管理页或更新插件前，请先完成或取消授权。授权完成后点击「供应商状态」验证模型是否可用。</p>
   </dialog>
   <dialog id="modal" aria-labelledby="title">

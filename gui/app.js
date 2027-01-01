@@ -142,6 +142,8 @@ function updateSelection() {
   byId("resume").disabled = !paused;
   byId("remove").disabled = paused !== chosen.length;
   byId("remove").title = byId("remove").disabled ? "请先暂停所有选中记录" : "移除已暂停的记录";
+  byId("batchAuthorize").disabled = paused > 0;
+  byId("batchAuthorize").title = paused > 0 ? "请先恢复选中的暂停账号" : "依次通过官方页面授权选中账号";
   for (const checkbox of byId("list").querySelectorAll("input")) checkbox.checked = selected.has(checkbox.value);
 }
 function renderRow(row) {
@@ -692,5 +694,6 @@ for (const [name, kind] of Object.entries({ batchTags: "tags", move: "group", pa
 }
 setupMaintenance({ api, refresh: () => load(true) });
 setupProvider({ api });
-setupAuthorization({ api, reload: () => load(), notice: text => message("notice", text) });
+setupAuthorization({ api, reload: () => load(), notice: text => message("notice", text),
+  selection: () => ({ ids: visible.filter(row => selected.has(row.id)).map(row => row.id), revision: snapshot.revision }) });
 load();

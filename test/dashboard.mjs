@@ -430,6 +430,34 @@ test("management-page onboarding, official browser bridge and read-error recover
   await click("#refresh");
   await frame.locator("#time").filter({ hasText: "已检查" }).waitFor();
   assert.equal(await frame.locator("#panel").evaluate(element => element.inert), false);
+  await click("#all");
+  await click("#batchAuthorize");
+  await frame.locator("#authorizationQueue").filter({ hasText: "授权队列 1/1" }).waitFor();
+  await frame.locator("#authorizationStatus").filter({ hasText: "队列已建立" }).waitFor();
+  assert.match(await frame.locator("#authorizationIntro").textContent(), /只有邮箱匹配/);
+  await click("#authorizationStart");
+  await frame.locator("#authorizationInstructions").filter({ hasText: "ABCD-EFGH" }).waitFor();
+  await click("#authorizationSkip");
+  await frame.locator("#authorizationQueue").filter({ hasText: "已跳过 1" }).waitFor();
+  assert.match(await frame.locator("#authorizationStart").textContent(), /队列已结束/);
+  await click("#authorizationClose");
+  await click("#batchAuthorize");
+  await frame.locator("#authorizationStatus").filter({ hasText: "队列已建立" }).waitFor();
+  await click("#authorizationStart");
+  await frame.locator("#authorizationInstructions").filter({ hasText: "ABCD-EFGH" }).waitFor();
+  release();
+  await frame.locator("#authorizationQueue").filter({ hasText: "已完成 1" }).waitFor();
+  await frame.locator("#authorizationStatus").filter({ hasText: "授权已加密保存" }).waitFor();
+  assert.equal((await readVault(root)).rows.length, 1);
+  assert.equal(syncs, 2);
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    for (const width of [320, 640, 1200]) {
+      await page.setViewportSize({ width, height: 1000 });
+      assert.ok(await frame.locator("#authorizationModal").evaluate(element => element.scrollWidth <= element.clientWidth), `queue overflow ${width} ${scheme}`);
+    }
+  }
+  await click("#authorizationClose");
   for (const width of [320, 640, 1200]) {
     await page.setViewportSize({ width, height: 1000 });
     assert.ok(await frame.locator("html").evaluate(element => element.scrollWidth <= element.clientWidth), `onboarding overflow ${width}`);

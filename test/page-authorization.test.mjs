@@ -8,6 +8,8 @@ import { startGuiServer } from "../lib/gui-service.mjs";
 import { createDeviceOAuth } from "../lib/device-oauth.mjs";
 import { readVault } from "../lib/pool-vault.mjs";
 import { createPoolProvider } from "../lib/pool-provider.mjs";
+import { changeWithRetry } from "../lib/account-lease.mjs";
+import { createPageAuthorization } from "../lib/page-authorization.mjs";
 
 const jwt = payload => `synthetic.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.synthetic`;
 const secretTokens = { access_token: "test-device-access-not-a-real-token", refresh_token: "test-device-refresh-not-a-real-token",
@@ -134,4 +136,103 @@ test("a failed native synchronization does not misreport a persisted authorizati
   assert.ok(!JSON.stringify(result).includes("private-model-error"));
   assert.equal((await readVault(root)).rows[0].credentials.accessToken, secretTokens.access_token);
   assert.equal(syncs(), 1);
+});
+
+test("selected-account authorization queues reject mismatched identities and persist only the selected account", async context => {
+  const { root, request, session, base, finish, release, syncs } = await fixture(context);
+  await changeWithRetry(root, rows => {
+    rows.push(...["different@example.org", "authorization@example.org", "last@example.org"].map(email => ({ email, group: "normal", meta: {} })));
+    return { changed: 3 };
+  });
+  const headers = await session();
+  const snapshot = await (await fetch(`${base}/api/accounts`, { headers })).json();
+  const ids = ["di***@example.org", "au***@example.org", "la***@example.org"].map(email => snapshot.accounts.find(row => row.email === email).id);
+  const input = { revision: snapshot.revision, ids };
+  assert.equal((await request("/queue", { ...input, revision: "stale" })).status, 409);
+  for (const invalid of [null, [], {}, { ...input, ids: [] }, { ...input, ids: [ids[0], ids[0]] }, { ...input, ids: Array(501).fill(ids[0]) }, { ...input, email: "different@example.org" }]) {
+    assert.equal((await request("/queue", invalid)).status, 400);
+  }
+  const ready = await (await request("/queue", input)).json();
+  assert.equal(ready.state, "ready");
+  assert.equal(ready.queue.position, 1);
+  assert.equal(ready.queue.total, 3);
+  assert.match(ready.queue.target, /di\*\*\*@example.org/);
+  assert.ok(!JSON.stringify(ready).includes("different@example.org"));
+  assert.deepEqual(await (await request("", undefined, headers)).json(), { state: "idle" });
+  assert.equal((await request("/skip", {}, headers)).status, 409);
+  await request("/start", {});
+  assert.equal((await request("/queue", input)).status, 409);
+  release();
+  const mismatch = await finish("failed");
+  assert.match(mismatch.message, /授权邮箱与队列中的账号不一致/);
+  assert.equal(mismatch.queue.completed, 0);
+  assert.equal(syncs(), 0);
+  assert.ok((await readVault(root)).rows.every(row => !row.credentials));
+  const skipped = await (await request("/skip", {})).json();
+  assert.equal(skipped.queue.skipped, 1);
+  assert.equal((await request("/skip", {})).status, 409);
+  const next = await (await request("/start", {})).json();
+  assert.equal(next.queue.position, 2);
+  assert.match(next.queue.target, /au\*\*\*@example.org/);
+  release();
+  const complete = await finish("success");
+  assert.equal(complete.queue.completed, 1);
+  assert.equal(complete.queue.skipped, 1);
+  assert.equal(syncs(), 1);
+  const saved = (await readVault(root)).rows;
+  assert.equal(saved.length, 3);
+  assert.equal(saved.find(row => row.email === "authorization@example.org").credentials.accessToken, secretTokens.access_token);
+  assert.ok(!saved.find(row => row.email === "different@example.org").credentials);
+  const last = await (await request("/start", {})).json();
+  assert.equal(last.queue.position, 3);
+  await request("/skip", {});
+  await delay(20);
+  assert.equal((await (await request()).json()).state, "skipped");
+  assert.equal((await (await request()).json()).queue.hasNext, false);
+  const standalone = await (await request("/start", {})).json();
+  assert.equal(standalone.state, "pending");
+  assert.equal(standalone.queue, undefined);
+  await request("/cancel", {});
+  await changeWithRetry(root, rows => {
+    rows.find(row => row.email === "different@example.org").meta.disabled = true;
+    return { changed: 1 };
+  });
+  const paused = await (await fetch(`${base}/api/accounts`, { headers })).json();
+  assert.equal((await request("/queue", { revision: paused.revision, ids: [ids[0]] })).status, 400);
+  assert.equal((await request("/queue", { revision: paused.revision, ids: ["unknown-account"] })).status, 409);
+});
+
+test("queue cancellation and skipping ignore late callback failures and cannot interrupt persisted synchronization", async context => {
+  let complete;
+  let syncComplete;
+  let expected;
+  const authorization = createPageAuthorization("unused-test-root", { oauth: {
+    async authorize(_inputs, options) {
+      expected = options.expectedEmail;
+      return { url: "https://auth.openai.com/codex/device", instructions: "Synthetic device instructions",
+        callback: () => new Promise(resolve => { complete = resolve; }) };
+    },
+  }, onAuthorized: () => new Promise(resolve => { syncComplete = resolve; }) });
+  context.after(() => authorization.close());
+  const targets = [{ email: "queue@example.org", label: "qu***@example.org #synthetic" }];
+  authorization.prepare("owner", targets);
+  assert.equal(expected, undefined);
+  await authorization.start("owner");
+  assert.equal(expected, "queue@example.org");
+  authorization.skip("owner");
+  complete({ type: "failed", error: "late failure" });
+  await delay(0);
+  assert.equal(authorization.status("owner").state, "skipped");
+  assert.equal(authorization.status("owner").queue.skipped, 1);
+  authorization.prepare("owner", targets);
+  await authorization.start("owner");
+  complete({ type: "success" });
+  await delay(0);
+  assert.equal(authorization.status("owner").state, "saving");
+  assert.throws(() => authorization.skip("owner"), error => error.status === 409);
+  assert.equal(authorization.cancel("owner").state, "saving");
+  syncComplete();
+  await delay(0);
+  assert.equal(authorization.status("owner").state, "success");
+  assert.equal(authorization.status("owner").queue.completed, 1);
 });

@@ -186,6 +186,31 @@ test("full vaults reject new identities without dropping accounts", async contex
   assert.equal((await readVault(root)).revision, before.revision);
 });
 
+test("selected-account authorization never recreates a removed account and preserves manual pauses", async context => {
+  const { root, oauth } = await fixture(context);
+  await seed(root, rows => rows.push({ email: "synthetic@example.org", group: "burner", meta: { disabled: true, disabledAt: "2026-01-01T00:00:00.000Z" } }));
+  const pausedFlow = await oauth.authorize(undefined, { expectedEmail: "synthetic@example.org" });
+  assert.match((await pausedFlow.callback()).error, /已安全保存.*暂停/);
+  assert.equal((await readVault(root)).rows[0].meta.disabled, true);
+  const selectedFlow = await oauth.authorize(undefined, { expectedEmail: "synthetic@example.org" });
+  await seed(root, rows => rows.splice(0));
+  const result = await selectedFlow.callback();
+  assert.equal(result.type, "failed");
+  assert.match(result.error, /队列账号已被移除/);
+  assert.equal((await readVault(root)).rows.length, 0);
+});
+
+test("invalid selected authorization identities fail before making requests", async context => {
+  const { oauth, calls } = await fixture(context);
+  const before = calls.length;
+  for (const expectedEmail of [null, 42, {}, "invalid", "Mixed@example.org", " leading@example.org"]) {
+    const result = await oauth.authorize(undefined, { expectedEmail });
+    assert.equal(result.type, "failed");
+    assert.match(result.error, /授权目标无效/);
+  }
+  assert.equal(calls.length, before);
+});
+
 test("oversized and malformed authorization responses are rejected without exposing raw input", async context => {
   for (const response of [() => new Response("synthetic-secret"), () => new Response("synthetic-secret".repeat(10000))]) {
     const { flow } = await fixture(context, { fetcher: async () => response() });
