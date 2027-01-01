@@ -118,6 +118,50 @@ test("web identity mismatch and session expiry never request Codex authorization
   await assert.rejects(unauthorized.client.discover(row), error => error.code === "web_session_required" && !error.message.includes("secret upstream"));
 });
 
+test("HTML errors retain HTTP meaning and do not permanently pause the session", async () => {
+  for (const [status, code] of [[401, "web_session_required"], [429, "web_image_rate_limited"],
+    [403, "web_image_unavailable"], [502, "web_image_unavailable"], [200, "invalid_web_image_response"]]) {
+    let failed = true;
+    const { client, calls } = fixture({ "/backend-api/me": () => failed ?
+      new Response("<html><script>loadCaptcha()</script>Upstream unavailable</html>",
+        { status, headers: { "content-type": "text/html" } }) : json({ email: row.email }) });
+    await assert.rejects(client.discover(row), { code });
+    failed = false;
+    assert.deepEqual(await client.discover(row), { model: "web-default" });
+    assert.equal(calls.filter(call => call.url.pathname === "/backend-api/me").length, 2);
+  }
+});
+
+test("an explicit recheck retains the device and revalidates the same session without bypassing challenges", async () => {
+  let required = true;
+  const { client, calls } = fixture({ "/backend-api/sentinel/chat-requirements": () =>
+    json({ token: "test-sentinel", turnstile: { required }, proofofwork: { required } }) });
+  const generate = () => client.generate(row, { model: "actual" }, { prompt: "A triangle" });
+  const isChallenge = error => error.code === "web_verification_required" &&
+    error.message.includes("Turnstile") && error.message.includes("浏览器安全检查") &&
+    error.message.includes("重新接入并检查模型") && !error.message.includes("test-sentinel");
+  await assert.rejects(generate(), isChallenge);
+  await assert.rejects(generate(), isChallenge);
+  assert.equal(calls.length, 1);
+  client.resetVerification();
+  await assert.rejects(generate(), isChallenge);
+  assert.equal(calls.length, 2);
+  assert.equal(calls.some(call => call.url.pathname.includes("/f/conversation")), false);
+  required = false;
+  client.resetVerification();
+  assert.equal((await generate()).ok, true);
+  assert.equal(new Set(calls.filter(call => call.url.pathname.endsWith("chat-requirements"))
+    .map(call => call.headers.get("oai-device-id"))).size, 1);
+});
+
+test("malformed security requirements do not submit a conversation", async () => {
+  for (const turnstile of [true, "false", {}, { required: "false" }]) {
+    const { client, calls } = fixture({ "/backend-api/sentinel/chat-requirements": () => json({ token: "test-sentinel", turnstile }) });
+    await assert.rejects(client.generate(row, { model: "actual" }, { prompt: "A triangle" }), { code: "invalid_web_image_response" });
+    assert.equal(calls.length, 1);
+  }
+});
+
 test("web image polling is bounded and does not regenerate on timeout", async () => {
   const { client, calls } = fixture({ "/backend-api/f/conversation": () => stream(event(message())),
     "/backend-api/conversation/conversation-1": () => json({ mapping: {} }) });

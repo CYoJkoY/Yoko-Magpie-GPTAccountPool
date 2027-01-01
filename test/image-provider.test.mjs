@@ -330,6 +330,25 @@ test("known web verification state blocks requests before contacting either upst
   assert.equal(requests.length, 0);
 });
 
+test("explicit model refresh clears a local web verification pause and checks the same session again", async context => {
+  let challenge = true;
+  const { hooks, requests, root } = await fixture(context, [], finished, address => {
+    if (challenge) return new Response("challenge", { status: 403, headers: { "cf-mitigated": "challenge" } });
+    if (address === `${webBase}/me`) return Response.json({ email: "image-test@example.org" });
+    if (address === `${webBase}/conversation/init`) return Response.json({});
+    if (address === `${webBase}/models`) return Response.json({ models: [{ slug: "web-capable", capabilities: { image_gen: true } }] });
+    assert.fail(`Unexpected upstream request: ${address}`);
+  });
+  await webOnly(root);
+  await assert.rejects(hooks.provider.models({}, { auth }), { code: "web_verification_required" });
+  challenge = false;
+  await assert.rejects(hooks.provider.models({}, { auth }), { code: "web_verification_required" });
+  assert.equal(requests.length, 1);
+  const models = await hooks.provider.models({}, { auth, refresh: true });
+  assert.deepEqual(Object.keys(models), ["gpt-image-web"]);
+  assert.equal(requests.filter(item => item.url === `${webBase}/me`).length, 2);
+});
+
 test("expanded image payloads and aborted conversions remain bounded", async () => {
   const request = new Request(`${codexBase}/images/generations`, generation());
   const bytes = Buffer.from(await request.text());
