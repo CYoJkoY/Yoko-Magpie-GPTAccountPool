@@ -43,7 +43,7 @@ async function fixture(context, items = [model("gpt-5.4-mini")], respond = finis
   return { hooks, options, requests, root };
 }
 
-test("chat discovery preserves image output and exposes explicitly named drawing adapters", async context => {
+test("chat discovery exposes one Magpie-recognized hosted drawing model", async context => {
   const { hooks } = await fixture(context, [model("gpt-5.4-mini"), model("vision-text"),
     model("upstream-image", { output_modalities: ["image"] }), model("upstream-mixed", { output_modalities: ["text", "image"] })]);
   const models = await hooks.provider.models({}, { providerID, auth });
@@ -51,21 +51,21 @@ test("chat discovery preserves image output and exposes explicitly named drawing
   assert.deepEqual(models["upstream-image"].modalities.output, ["image"]);
   assert.deepEqual(models["upstream-mixed"].modalities.output, ["text", "image"]);
   assert.deepEqual(models["gpt-image-2"].modalities, { input: ["text", "image"], output: ["image"] });
-  assert.match(models["gpt-image-2"].name, /适配/);
-  assert.ok(models["gpt-image-1.5"]);
+  assert.deepEqual(models["gpt-image-2"].capabilities.output, { text: false, image: true });
+  assert.equal(models["gpt-image-2"].api.npm, "@ai-sdk/openai-compatible");
+  assert.match(models["gpt-image-2"].name, /托管绘图/);
+  assert.equal(models["gpt-image-1.5"], undefined);
 });
 
-test("image adapters require a discovered compatible base and respect explicit tool restrictions", () => {
-  for (const items of [[model("vision-only")], [model("gpt-5.4-mini", { supported_tools: [] })],
-    [model("gpt-5.3-codex")], [model("gpt-5.4-mini", { visibility: "hidden" })]]) {
+test("drawing discovery requires a visible non-Codex conversation route", () => {
+  for (const items of [[model("gpt-5.3-codex")], [model("gpt-5.4-mini", { visibility: "hidden" })]]) {
     const models = Object.fromEntries(items.filter(item => item.visibility !== "hidden").map(item => [item.slug, { limit: { context: 1000 } }]));
     assert.equal(imageCatalog(models, items, codexBase).size, 0);
     assert.equal(models["gpt-image-2"], undefined);
   }
-  const items = [model("gpt-5.2", { supported_tools: ["image_generation"] }),
-    model("gpt-5.4-mini", { supported_tools: [{ type: "image_generation" }] })];
+  const items = [model("gpt-5.2", { supported_tools: [] }), model("gpt-5.4-mini")];
   const models = Object.fromEntries(items.map(item => [item.slug, { limit: { context: 1000 } }]));
-  assert.equal(imageCatalog(models, items, codexBase).get("gpt-image-2"), "gpt-5.4-mini");
+  assert.equal(imageCatalog(models, items, codexBase).get("gpt-image-2"), "gpt-5.2");
 });
 
 test("image generations route once through the selected account's Responses image tool", async context => {
@@ -89,7 +89,7 @@ test("image generations route once through the selected account's Responses imag
 
 test("image response_format=url returns an inline URL without uploading or downloading", async context => {
   const { options, requests } = await fixture(context);
-  const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-1.5", response_format: "url" }));
+  const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-2", response_format: "url" }));
   assert.equal(response.status, 200);
   assert.equal((await response.json()).data[0].url, `data:image/png;base64,${png}`);
   assert.equal(requests.length, 2);

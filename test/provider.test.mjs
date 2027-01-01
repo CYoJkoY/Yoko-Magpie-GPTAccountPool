@@ -493,9 +493,9 @@ test("model catalogs are invalidated when the selected token changes without a v
     tokens.push(token);
     return catalog([token === "Bearer short-oauth-access" ? "oauth-model" : "web-model"]);
   } });
-  assert.deepEqual(Object.keys(await hooks.provider.models({}, { auth })), ["oauth-model"]);
+  assert.deepEqual(Object.keys(await hooks.provider.models({}, { auth })).sort(), ["gpt-image-2", "oauth-model"]);
   now += 6000;
-  assert.deepEqual(Object.keys(await hooks.provider.models({}, { auth })), ["web-model"]);
+  assert.deepEqual(Object.keys(await hooks.provider.models({}, { auth })).sort(), ["gpt-image-2", "web-model"]);
   assert.deepEqual(tokens, ["Bearer short-oauth-access", `Bearer ${credentials.webAccessToken}`]);
   const options = await loader(hooks);
   assert.notEqual((await options.fetch(`${codexBase}/responses`, request({ model: "oauth-model" }))).status, 200);
