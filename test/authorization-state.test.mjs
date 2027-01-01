@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { authorizationSummary, credentialExpiration, refreshWindowMs, verificationLifetimeMs } from "../lib/account-credentials.mjs";
+import { accountEligibility } from "../lib/pool-runtime.mjs";
 import { createManager } from "../lib/manager.mjs";
 import { changeVault, readVault } from "../lib/pool-vault.mjs";
 import { simulateMaintenance } from "../scripts/simulate-maintenance.mjs";
@@ -11,10 +12,30 @@ import { simulateMaintenance } from "../scripts/simulate-maintenance.mjs";
 const initialTime = Date.parse("2027-01-01T12:00:00Z");
 const jwt = expiry => `synthetic.${Buffer.from(JSON.stringify({ exp: expiry / 1000 })).toString("base64url")}.synthetic`;
 
+test("web quota outcomes neither verify nor invalidate existing Codex credentials", () => {
+  const credentials = { accessToken: "synthetic-codex", webAccessToken: "synthetic-web" };
+  const row = { email: "synthetic@example.org", credentials };
+  for (const status of ["healthy", "identity-mismatch", "reauth-required", "blocked", "rate-limited"]) {
+    const maintenance = { credentialSource: "web", status, checkedAt: new Date(initialTime).toISOString(),
+      nextCheckAt: new Date(initialTime + 60000).toISOString() };
+    assert.equal(authorizationSummary({ ...row, maintenance }, initialTime).status, "unverified");
+    assert.equal(accountEligibility({ ...row, maintenance }, initialTime), "eligible");
+    const verified = { ...maintenance, authorization: { status: "healthy", checkedAt: new Date(initialTime).toISOString() } };
+    assert.equal(authorizationSummary({ ...row, maintenance: verified }, initialTime).status, "verified");
+    const invalid = { ...maintenance, authorization: { status: "identity-mismatch" } };
+    assert.equal(authorizationSummary({ ...row, maintenance: invalid }, initialTime).status, "identity-mismatch");
+    assert.equal(accountEligibility({ ...row, maintenance: invalid }, initialTime), "invalid");
+  }
+  assert.equal(accountEligibility({ ...row, credentials: { webAccessToken: "synthetic-web" },
+    maintenance: { credentialSource: "web", status: "healthy" } }, initialTime), "missing-token");
+});
+
 test("authorization summaries separate imported fields, official authorization, expiry and renewal", () => {
   const view = (credentials, maintenance) => authorizationSummary({ credentials, maintenance }, initialTime);
   assert.equal(view({ password: "synthetic-password", totp: "ABCDEFGHIJKLMNOP" }).status, "authorization-required");
   assert.equal(view({ sessionToken: "synthetic-session" }).status, "authorization-required");
+  assert.equal(view({ webAccessToken: "synthetic-web-access", webExpiresAt: "2099-01-01T00:00:00Z" },
+    { status: "healthy", checkedAt: new Date(initialTime).toISOString() }).status, "authorization-required");
   assert.equal(view({ refreshToken: "synthetic-refresh" }).status, "refresh-due");
   assert.equal(view({ accessToken: "opaque" }).status, "unverified");
   const expired = { accessToken: jwt(initialTime - 1000) };

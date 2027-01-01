@@ -13,6 +13,48 @@ import { readVault } from "../lib/pool-vault.mjs";
 import { decodeFile, firstColumn, parseBatch } from "../lib/import-format.mjs";
 
 const roots = [];
+test("official web-session JSON imports as isolated web credentials and never replaces Codex credentials", async () => {
+  const path = await root();
+  const manager = createManager(path);
+  const email = "web-import@example.org";
+  const existing = { password: "synthetic-password", totp: "JBSWY3DPEHPK3PXP", accessToken: "synthetic-codex-access", refreshToken: "synthetic-codex-refresh" };
+  await manager.apply({ action: "import", revision: "", group: "normal", emails: JSON.stringify({ email, credentials: existing }) });
+  const session = { user: { email: email.toUpperCase(), name: "Not retained" }, accessToken: "synthetic-web-access",
+    expires: "2099-01-01T00:00:00Z", account: { id: "synthetic-web-account", planType: "free" }, authProvider: "auth0",
+    credentials: { refreshToken: "must-not-be-imported" } };
+  const batch = parseBatch(JSON.stringify(session));
+  assert.deepEqual(batch.errors, []);
+  assert.equal(batch.records[0].email, email);
+  assert.deepEqual(batch.records[0].credentials, { webAccessToken: session.accessToken,
+    webExpiresAt: "2099-01-01T00:00:00.000Z", webAccountId: "synthetic-web-account" });
+  const result = await manager.apply({ action: "import", revision: (await manager.snapshot()).revision,
+    group: "normal", updateCredentials: true, emails: JSON.stringify(session) });
+  assert.equal(result.changed, 1);
+  const stored = (await readVault(path)).rows[0];
+  assert.deepEqual(stored.credentials, { ...existing, ...batch.records[0].credentials });
+  const publicView = JSON.stringify(await manager.snapshot());
+  assert.equal(publicView.includes(session.accessToken), false);
+  assert.equal(publicView.includes(existing.password), false);
+  assert.equal(publicView.includes("must-not-be-imported"), false);
+  assert.equal(publicView.includes("Not retained"), false);
+  assert.equal(credentialSummary(batch.records[0].credentials, Date.parse("2100-01-01T00:00:00Z")).state, "expired");
+});
+
+test("web-session batches validate emails, token values, expiry and safe diagnostics", () => {
+  const session = { user: { email: "web-batch@example.org" }, accessToken: "synthetic-web-access", expires: "2099-01-01T00:00:00Z" };
+  const second = { ...session, user: { email: "second@example.org" } };
+  assert.equal(parseBatch(JSON.stringify([session, second])).records.length, 2);
+  assert.equal(parseBatch([session, second].map(value => JSON.stringify(value)).join("\n")).records.length, 2);
+  for (const value of [{ ...session, user: {} }, { ...session, email: "other@example.org" },
+    { ...session, accessToken: "" }, { ...session, accessToken: 42 }, { ...session, expires: "not-a-date" },
+    { ...session, account: { id: 42 } }, { ...session, accessToken: "unsafe\nvalue" }]) {
+    const batch = parseBatch(JSON.stringify(value));
+    assert.equal(batch.records.length, 0);
+    assert.equal(batch.errors.length, 1);
+    assert.equal(JSON.stringify(batch.errors).includes(session.accessToken), false);
+  }
+});
+
 async function root() {
   const path = await mkdtemp(join(tmpdir(), "gptpool-"));
   roots.push(path);

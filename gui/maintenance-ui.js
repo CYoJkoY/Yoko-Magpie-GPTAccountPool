@@ -1,5 +1,5 @@
 export const maintenanceLabels = { healthy: "已验证", limited: "额度用尽", "quota-unknown": "已验证 · 额度未知", "login-required": "缺少网页登录会话",
-  "reauth-required": "需重新授权",
+  "reauth-required": "登录会话或令牌需更新",
   invalid: "授权失效", "identity-mismatch": "账号与令牌不符", blocked: "访问被拦截", "rate-limited": "请求受限",
   "transient-error": "连接暂时失败", "unsupported-response": "响应格式不兼容" };
 

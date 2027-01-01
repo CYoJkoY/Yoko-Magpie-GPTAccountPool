@@ -231,6 +231,69 @@ test("session-only accounts with old login-required state can query quota while 
   assert.deepEqual((await item.row()).credentials, { sessionToken: "test-web-session" });
 });
 
+test("importing an official web session unlocks a password-only account's quota without Codex OAuth", async context => {
+  const item = await fixture(context, { enabled: false });
+  const saved = await readVault(item.root);
+  await changeVault(item.root, saved.revision, rows => {
+    rows[0].credentials = { password: "synthetic-password", totp: "JBSWY3DPEHPK3PXP" };
+    rows[0].maintenance = { status: "login-required", checkedAt: new Date(initialTime - 120000).toISOString() };
+    return { changed: 1 };
+  });
+  await item.manager.apply({ action: "import", revision: (await item.manager.snapshot()).revision, group: "normal", updateCredentials: true,
+    emails: JSON.stringify({ user: { email }, accessToken: "synthetic-web-access", expires: "2099-01-01T00:00:00Z" }) });
+  const client = createMaintenanceClient({ now: () => initialTime, fetcher: async url => {
+    if (url.endsWith("/me")) return response({ email });
+    assert.ok(url.endsWith("/conversation/init"));
+    return response({ limits_progress: [{ feature_name: "image_gen", remaining: 7 }] });
+  } });
+  const worker = item.worker({ client });
+  await worker.checkQuota();
+  const after = (await item.manager.snapshot()).accounts[0];
+  assert.equal(after.auth.status, "authorization-required");
+  assert.equal(after.quotaState, "available");
+  assert.equal(after.imageQuota, 7);
+  assert.equal(after.maintenance.status, "healthy");
+  const status = await worker.status();
+  assert.equal(status.summary.quotaKnown, 1);
+  assert.equal(status.summary.awaitingAuthorization, 0);
+  assert.deepEqual((await item.row()).credentials, { password: "synthetic-password", totp: "JBSWY3DPEHPK3PXP",
+    webAccessToken: "synthetic-web-access", webExpiresAt: "2099-01-01T00:00:00.000Z" });
+});
+
+test("web quota maintenance preserves prior Codex authorization across consecutive checks", async context => {
+  for (const previousStatus of ["healthy", "identity-mismatch"]) {
+    const item = await fixture(context, { enabled: false });
+    const checkedAt = new Date(initialTime - 120000).toISOString();
+    await changeVault(item.root, (await readVault(item.root)).revision, rows => {
+      rows[0].credentials.webAccessToken = "synthetic-web";
+      rows[0].maintenance = { status: previousStatus, checkedAt };
+      return { changed: 1 };
+    });
+    let failWeb = false;
+    const client = createMaintenanceClient({ now: () => initialTime, fetcher: async url => {
+      if (url.endsWith("/me")) return response({ email: failWeb ? "other@example.org" : email });
+      assert.ok(url.endsWith("/conversation/init"));
+      return response({ limits_progress: [{ feature_name: "image_gen", remaining: 5 }] });
+    } });
+    const worker = item.worker({ client });
+    for (const failure of [false, true]) {
+      failWeb = failure;
+      await worker.checkQuota();
+      const after = (await item.manager.snapshot()).accounts[0];
+      assert.equal(after.maintenance.status, failure ? "identity-mismatch" : "healthy");
+      assert.equal(after.auth.status, previousStatus === "healthy" ? "verified" : "identity-mismatch");
+      const stored = await item.row();
+      assert.equal(stored.maintenance.credentialSource, "web");
+      assert.equal(stored.maintenance.authorization.status, previousStatus);
+      assert.equal(stored.maintenance.authorization.checkedAt, checkedAt);
+      assert.equal(stored.credentials.accessToken, token);
+      assert.equal(stored.credentials.refreshToken, refreshToken);
+      assert.notEqual(stored.meta?.disabled, true);
+      item.advance(6 * 60000);
+    }
+  }
+});
+
 test("manual quota queries never remove, quarantine, resume accounts or rotate refresh tokens", async context => {
   for (const outcome of [{ status: "invalid", reason: "invalid-grant" }, { status: "healthy", imageQuota: 2 }]) {
     const item = await fixture(context, { enabled: false, invalidPolicy: "remove", invalidThreshold: 2, removeAfterDays: 1 });
