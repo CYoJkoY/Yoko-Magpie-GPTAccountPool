@@ -302,7 +302,13 @@ async function autoRefresh() {
 }
 function stopAutoRefresh() {
   clearInterval(interval);
+  interval = null;
   byId("auto").checked = false;
+}
+function startAutoRefresh() {
+  clearInterval(interval);
+  interval = null;
+  if (byId("auto").checked && !document.hidden && !expired) interval = setInterval(autoRefresh, 30000);
 }
 let heartbeat, retryDelay = 1000, checking = false, retryRead = false;
 function scheduleHeartbeat(delay = 60000) {
@@ -694,11 +700,12 @@ byId("cancel").onclick = () => modal.close();
 byId("historyType").onchange = filterHistory;
 byId("auto").onchange = () => {
   if (!byId("auto").checked) return stopAutoRefresh();
-  interval = setInterval(autoRefresh, 30000);
+  startAutoRefresh();
 };
 document.addEventListener("visibilitychange", () => {
   clearTimeout(heartbeat);
-  if (document.hidden) return;
+  if (document.hidden) { clearInterval(interval); interval = null; return; }
+  startAutoRefresh();
   if (canRefresh()) {
     scheduleHeartbeat();
     autoRefresh();

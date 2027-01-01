@@ -2,17 +2,22 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createManager } from "../lib/manager.mjs";
-import { startGuiServer } from "../lib/gui-service.mjs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
-const root = await mkdtemp(join(tmpdir(), "gptfree-ui-bench-"));
-let browser, service;
-try {
+const sourceIndex = process.argv.indexOf("--source");
+if (sourceIndex >= 0 && !process.argv[sourceIndex + 1]) throw new Error("--source requires a repository path");
+const repository = resolve(sourceIndex < 0 ? join(dirname(fileURLToPath(import.meta.url)), "..") : process.argv[sourceIndex + 1]);
+const { createManager } = await import(pathToFileURL(join(repository, "lib/manager.mjs")));
+const { startGuiServer } = await import(pathToFileURL(join(repository, "lib/gui-service.mjs")));
+for (const accounts of [100, 500, 1000]) {
+  const root = await mkdtemp(join(tmpdir(), "gptfree-ui-bench-"));
+  let browser, service;
+  try {
   const manager = createManager(root);
   for (const domain of ["first", "second"]) {
-    const emails = Array.from({ length: 500 }, (_, index) => `user${index}@${domain}.example.org`).join("\n");
+    const emails = Array.from({ length: accounts / 2 }, (_, index) => `user${index}@${domain}.example.org`).join("\n");
     await manager.apply({ revision: (await manager.snapshot()).revision, action: "import", group: "normal", emails });
   }
   service = await startGuiServer({ port: 0, root });
@@ -20,6 +25,10 @@ try {
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${service.port}/ui`);
   await page.locator("#list article").first().waitFor();
+  const session = await page.context().newCDPSession(page);
+  await session.send("Performance.enable");
+  await session.send("HeapProfiler.collectGarbage");
+  const before = Object.fromEntries((await session.send("Performance.getMetrics")).metrics.map(metric => [metric.name, metric.value]));
   const results = await page.evaluate(() => {
     const search = document.querySelector("#search");
     const queries = ["e", "ex", "exa", "exam", "example", "second", "first", "missing", ""];
@@ -39,9 +48,18 @@ try {
     return times.sort((first, second) => first - second);
   });
   assert.equal(results.length, 180);
-  console.log({ browser: browser.version(), samples: results.length, searchLayoutMs: { p50: results[90], p95: results[171] } });
-} finally {
-  await browser?.close();
-  await service?.close();
-  await rm(root, { recursive: true, force: true });
+  const measured = Object.fromEntries((await session.send("Performance.getMetrics")).metrics.map(metric => [metric.name, metric.value]));
+  await session.send("HeapProfiler.collectGarbage");
+  const retained = Object.fromEntries((await session.send("Performance.getMetrics")).metrics.map(metric => [metric.name, metric.value]));
+  const renderedRows = await page.locator("#list article").count();
+  assert.equal(renderedRows, 25);
+  console.log(JSON.stringify({ browser: browser.version(), accounts, samples: results.length, renderedRows,
+    searchLayoutMs: { p50: results[90], p95: results[171] }, browserTaskMs: (measured.TaskDuration - before.TaskDuration) * 1000,
+    retainedJsHeapMiB: retained.JSHeapUsedSize / 1024 ** 2, domNodes: retained.Nodes }));
+  } finally {
+    await browser?.close();
+    await service?.close();
+    if (dirname(root) !== resolve(tmpdir()) || !root.startsWith(join(tmpdir(), "gptfree-ui-bench-"))) throw new Error("Unsafe benchmark cleanup path");
+    await rm(root, { recursive: true, force: true });
+  }
 }

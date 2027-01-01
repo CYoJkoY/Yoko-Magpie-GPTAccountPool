@@ -343,6 +343,22 @@ test("runtime enforces bounded per-host concurrency without overwriting removed 
   second.release();
 });
 
+test("runtime single-pass selection preserves fair rotation, model filtering and busy errors", async context => {
+  const root = await fixture(context, [account("one@example.org"), account("two@example.org"), account("three@example.org")]);
+  const runtime = createPoolRuntime(root);
+  const order = [];
+  for (let index = 0; index < 6; index++) {
+    const reservation = await runtime.reserve();
+    order.push(reservation.row.email);
+    reservation.release();
+  }
+  assert.deepEqual(order, ["one@example.org", "two@example.org", "three@example.org", "one@example.org", "two@example.org", "three@example.org"]);
+  await assert.rejects(runtime.reserve(undefined, () => false), error => error.code === "no_matching_accounts");
+  const first = await runtime.reserve(undefined, row => row.email === "one@example.org");
+  await assert.rejects(runtime.reserve(undefined, row => row.email === "one@example.org"), error => error.code === "accounts_cooling");
+  first.release();
+});
+
 test("invalid catalogs, storage corruption and network errors never expose upstream or storage details", async context => {
   const root = await fixture(context);
   const hooks = createPoolProvider(root, { fetcher: async () => { throw new Error("synthetic-secret-path-token"); } });
