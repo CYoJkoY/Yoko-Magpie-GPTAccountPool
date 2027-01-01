@@ -68,6 +68,77 @@ test("normal OAuth refresh saves rotated credentials before any identity or quot
   assert.deepEqual(new Set(requests.map(item => new URL(item.url).hostname)), new Set(["auth.openai.com", "chatgpt.com"]));
 });
 
+test("maintenance renews at the earliest expiry hint even when the declared expiry is later", async () => {
+  const hinted = `synthetic.${Buffer.from(JSON.stringify({ exp: initialTime / 1000 + 60 })).toString("base64url")}.synthetic`;
+  let renewed = false;
+  let persisted = false;
+  const client = createMaintenanceClient({ now: () => initialTime, fetcher: async (url, input) => {
+    if (url.endsWith("/oauth/token")) {
+      renewed = true;
+      return response({ access_token: "synthetic-renewed-access", refresh_token: "rt_synthetic-rotation", expires_in: 3600 });
+    }
+    assert.equal(renewed, true);
+    assert.equal(persisted, true);
+    assert.equal(input.headers.Authorization, "Bearer synthetic-renewed-access");
+    return response(url.endsWith("/me") ? { email } : {});
+  } });
+  const outcome = await client.maintain(account({ accessToken: hinted, refreshToken, expiresAt: new Date(initialTime + 7200000).toISOString() }), options({ onRefresh: async () => { persisted = true; } }));
+  assert.equal(outcome.status, "quota-unknown");
+  assert.equal(outcome.refreshed, true);
+});
+
+test("successful maintenance schedules before expiry with a retry floor and never overrides failure backoff", async context => {
+  for (const [offset, status, refreshTokens, expected] of [
+    [600000, "healthy", true, 300000],
+    [120000, "quota-unknown", true, 60000],
+    [600000, "healthy", false, 1800000],
+    [120000, "transient-error", true, 3600000],
+    [120000, "rate-limited", true, 7200000],
+  ]) {
+    const item = await fixture(context, { intervalMinutes: 30, refreshTokens });
+    const vault = await readVault(item.root);
+    await changeVault(item.root, vault.revision, rows => {
+      rows[0].credentials.expiresAt = new Date(initialTime + offset).toISOString();
+      return { changed: 1 };
+    });
+    item.outcome({ status, retryAt: new Date(initialTime + 7200000).toISOString() });
+    await item.maintenance.run();
+    assert.equal(Date.parse((await item.row()).maintenance.nextCheckAt), initialTime + expected);
+    const snapshot = await item.maintenance.status();
+    assert.equal(snapshot.summary.healthy, ["healthy", "quota-unknown"].includes(status) ? 1 : 0);
+  }
+});
+
+test("maintenance progress is published while running and status callers cannot modify live counters", async context => {
+  const item = await fixture(context);
+  let enter;
+  let release;
+  const entered = new Promise(resolve => { enter = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  const worker = item.worker({ client: { async maintain() { enter(); await held; return { status: "quota-unknown" }; } } });
+  const pending = worker.run();
+  await entered;
+  try {
+    const active = await worker.status();
+    assert.equal(active.running, true);
+    assert.equal(active.lastFinishedAt, null);
+    assert.equal(active.summary.total, 1);
+    assert.equal(active.summary.processed, 0);
+    active.summary.processed = 999;
+    assert.equal((await worker.status()).summary.processed, 0);
+  } finally { release(); await pending; }
+  const finished = await worker.status();
+  assert.equal(finished.running, false);
+  assert.equal(finished.lastFinishedAt, new Date(initialTime).toISOString());
+  assert.equal(finished.summary.processed, 1);
+  assert.equal(finished.summary.healthy, 1);
+  await item.save({ enabled: false });
+  item.advance(60000);
+  await worker.run();
+  assert.equal((await worker.status()).lastFinishedAt, finished.lastFinishedAt);
+  assert.equal((await worker.status()).lastRunAt, finished.lastRunAt);
+});
+
 test("401 renews once; failed quota checks retain a rotated refresh token; persistence failures stop the sequence", async () => {
   let calls = 0;
   let saved;

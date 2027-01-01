@@ -175,7 +175,13 @@ dialog label:has(> input[type=checkbox]) input { flex: 0 0 16px; width: 16px; mi
 #issues button:hover, #duplicateRows button:hover { text-decoration: underline; }
 #skipRow input { margin: 0; width: 16px; }
 .actions { flex-wrap: wrap; justify-content: flex-end; margin-top: 22px; }
-#maintenanceModal { width: min(580px, 94vw); }
+#maintenanceModal { width: min(680px, 94vw); }
+.maintenanceMetrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--control-gap); margin: 0; }
+.maintenanceMetrics > div { padding: 10px; background: var(--soft); border-radius: 9px; min-width: 0; }
+.maintenanceMetrics dt { font-size: 12px; color: var(--sub); overflow-wrap: anywhere; }
+.maintenanceMetrics dd { font-size: 20px; font-weight: 650; margin: 4px 0 0; }
+#maintenanceProgress { display: block; width: 100%; height: 10px; accent-color: var(--accent); }
+#maintenanceSchedule { margin-top: 12px; overflow-wrap: anywhere; }
 #maintenanceFields { border: 0; padding: 0; margin: 0; }
 #maintenanceIntro, #maintenanceStatus, #maintenanceError { overflow-wrap: anywhere; }
 #maintenanceStatus, #maintenanceError { padding: 12px; border-radius: 10px; background: var(--tint); color: var(--accent); }
@@ -231,6 +237,7 @@ dialog label:has(> input[type=checkbox]) input { flex: 0 0 16px; width: 16px; mi
   nav button, #bulk button, dialog button, dialog summary { min-height: 44px; }
   dialog .actions > button { flex: 1 1 120px; }
   .actionGroup > button { flex-basis: 100%; }
+  .maintenanceMetrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }

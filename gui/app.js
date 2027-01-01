@@ -1,5 +1,5 @@
 import { credentialSummary, decodeFile, firstColumn, maskedEmail, maxBytes, parseBatch } from "./import-format.mjs";
-import { maintenanceLabels, setupMaintenance } from "./maintenance-ui.js";
+import { authorizationLabels, maintenanceLabels, setupMaintenance } from "./maintenance-ui.js";
 import { providerLabels, setupProvider } from "./provider-ui.js";
 import { setupAuthorization } from "./authorization-ui.js";
 
@@ -87,13 +87,13 @@ async function api(path, data) {
   }
   if (response.status === 401) {
     expired = true;
-    throw new Error(data ? "服务已更新或页面已过期，本次操作未提交。请保留输入内容，关闭对话框后刷新。" : "服务已更新或页面已过期，请刷新管理页。");
+    throw Object.assign(new Error(data ? "服务已更新或页面已过期，本次操作未提交。请保留输入内容，关闭对话框后刷新。" : "服务已更新或页面已过期，请刷新管理页。"), { status: 401 });
   }
   if (response.status === 503) throw new ConnectionError("管理服务正在更新，请稍后重试。");
   if (response.status === 204) return null;
   if (path === "ping") throw new Error("管理页版本已变化，请从 Magpie 重新打开。");
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "读取失败，请刷新重试。");
+  if (!response.ok) throw Object.assign(new Error(result.error || "读取失败，请刷新重试。"), { status: response.status });
   return result;
 }
 function renderMetrics(rows) {
@@ -159,8 +159,10 @@ function renderRow(row) {
   };
   const identity = element("div", "", "identity");
   identity.append(element("strong", row.email), element("small", `#${row.slot} · ${groups[row.group]}`));
-  const auth = element("small", authLabels[row.auth?.state || "address-only"]);
+  const auth = element("small", authorizationLabels[row.auth?.status] || authLabels[row.auth?.state || "address-only"]);
   auth.title = row.auth?.fields.map(name => fieldLabels[name]).join(" · ") || "未保存登录资料";
+  if (row.auth?.expiresAt) auth.title += ` · 令牌最早过期 ${date(row.auth.expiresAt)}`;
+  if (row.auth?.refreshable) auth.title += " · 已保存刷新令牌（是否能续期仍取决于官方响应）";
   identity.append(auth);
   identity.append(element("small", providerLabels[row.provider?.state] || "供应商：待检查"));
   if (row.maintenance) {
@@ -199,6 +201,7 @@ function render() {
   const tag = byId("tag").value;
   const group = byId("group").value;
   const quota = byId("quotaFilter").value;
+  const authorization = byId("authorizationFilter").value;
   const sorts = {
     recent: (first, second) => Date.parse(second.addedAt) - Date.parse(first.addedAt),
     checked: (first, second) => (Date.parse(second.quotaCheckedAt) || 0) - (Date.parse(first.quotaCheckedAt) || 0),
@@ -208,13 +211,14 @@ function render() {
     failures: (first, second) => second.failCalls - first.failCalls,
   };
   const order = byId("order").value;
-  const key = JSON.stringify([query, tag, group, quota, statusFilter, order]);
+  const key = JSON.stringify([query, tag, group, quota, authorization, statusFilter, order]);
   if (sortCache?.snapshot !== snapshot || sortCache.key !== key) {
     if (sorted?.snapshot !== snapshot || sorted.order !== order) {
       sorted = { snapshot, order, rows: snapshot.accounts.slice().sort(sorts[order]) };
     }
     const rows = sorted.rows.filter(row => (!group || row.group === group) && (!tag || row.meta.tags.includes(tag)) &&
       (!quota || (quota === "review" ? needsReview(row) : row.quotaState === quota)) &&
+      (!authorization || (authorization === "attention" ? ["expired", "invalid", "identity-mismatch", "reauth-required"].includes(row.auth?.status) : row.auth?.status === authorization)) &&
       (statusFilter === "all" || category(row) === statusFilter) && (!query || (searchIndex.get(row) || indexRow(row)).includes(query)));
     if (!sortCache || rows.length !== sortCache.rows.length || rows.some((row, index) => row !== sortCache.rows[index])) renderMetrics(rows);
     sortCache = { snapshot, key, rows };
@@ -249,7 +253,7 @@ function render() {
 function resetPage() { page = 1; render(); }
 function clearFilters() {
   statusFilter = "all";
-  byId("search").value = byId("tag").value = byId("group").value = byId("quotaFilter").value = "";
+  byId("search").value = byId("tag").value = byId("group").value = byId("quotaFilter").value = byId("authorizationFilter").value = "";
   page = 1;
 }
 function display(next) {
@@ -687,7 +691,7 @@ byId("all").onchange = () => {
 };
 byId("clear").onclick = () => { selected.clear(); updateSelection(); };
 byId("search").oninput = resetPage;
-for (const name of ["order", "group", "tag", "quotaFilter"]) byId(name).onchange = resetPage;
+for (const name of ["order", "group", "tag", "quotaFilter", "authorizationFilter"]) byId(name).onchange = resetPage;
 for (const [name, kind] of Object.entries({ add: "import", sync: "sync", audit: "audit" })) byId(name).onclick = () => openDialog(kind);
 for (const [name, kind] of Object.entries({ batchTags: "tags", move: "group", pause: "pause", resume: "resume", remove: "remove" })) {
   byId(name).onclick = () => openDialog(kind, visible.filter(row => selected.has(row.id) && (kind === "pause" ? !row.meta.disabled : kind === "resume" ? row.meta.disabled : true)));

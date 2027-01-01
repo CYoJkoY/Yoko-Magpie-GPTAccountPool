@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { startGuiServer } from "../lib/gui-service.mjs";
 import { createDeviceOAuth } from "../lib/device-oauth.mjs";
 import { readVault } from "../lib/pool-vault.mjs";
+import { maintenanceDefaults } from "../lib/account-maintenance.mjs";
 import { createPoolProvider } from "../lib/pool-provider.mjs";
 import { createPoolConnection } from "../lib/pool-connection.mjs";
 
@@ -296,9 +297,16 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   assert.deepEqual(JSON.parse(JSON.parse(payload).emails)[0].credentials, credentials);
   assert.deepEqual((await readVault(root)).rows.find(row => row.email === "seller@example.org").credentials, credentials);
   for (const secret of Object.values(credentials)) assert.equal((await text("#list")).includes(secret), false);
-  assert.match(await text("#list"), /令牌已保存 · 未校验/);
+  assert.match(await text("#list"), /令牌待验证/);
   assert.match(payload, /12月批次/);
   assert.equal(await frame.locator("#list article").count(), 6);
+  await frame.locator("#authorizationFilter").selectOption("authorization-required");
+  assert.equal(await frame.locator("#list article").count(), 5);
+  await frame.locator('#list input[type="checkbox"]').first().check();
+  await frame.locator("#authorizationFilter").selectOption("unverified");
+  assert.equal(await frame.locator("#list article").count(), 1);
+  assert.equal(await frame.locator('#list input:checked').count(), 0);
+  await frame.locator("#authorizationFilter").selectOption("");
   assert.equal((await poolConnection.status()).accounts.eligible, 1, JSON.stringify((await poolConnection.status()).accounts));
   assert.ok(authWrites > 0);
   assert.equal(modelRequests, 0);
@@ -354,13 +362,108 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
       await assertDialogLayout(frame, "#maintenanceModal", width <= 640);
     }
   }
-  if (process.env.QA_MAINTENANCE_SCREENSHOT) await page.screenshot({ path: process.env.QA_MAINTENANCE_SCREENSHOT });
+  if (process.env.QA_MAINTENANCE_SCREENSHOT) await page.screenshot({ path: process.env.QA_MAINTENANCE_SCREENSHOT, animations: "disabled" });
   await frame.locator('[name="enabled"]').uncheck();
   const disabledSettings = page.waitForResponse(response => response.url().endsWith("/api/maintenance/settings"));
   await click("#maintenanceSave");
   assert.equal((await disabledSettings).status(), 200);
   await frame.locator("#maintenanceFields:enabled").waitFor();
   await click("#maintenanceClose");
+  assert.deepEqual(errors, []);
+});
+
+test("maintenance telemetry refreshes safely without replacing drafts and stops polling expired sessions", {
+  skip: !process.env.TEST_DASHBOARD, timeout: 30000,
+}, async context => {
+  const { chromium } = createRequire(import.meta.url)("playwright");
+  const root = await mkdtemp(join(tmpdir(), "gptfree-maintenance-ui-"));
+  const service = await startGuiServer({ port: 0, root });
+  const host = createServer((request, response) => {
+    response.setHeader("Content-Type", "text/html");
+    response.end(`<style>body{margin:0}iframe{display:block;border:0;width:100vw;height:100vh}</style><iframe sandbox="allow-scripts" src="http://127.0.0.1:${service.port}/ui"></iframe>`);
+  });
+  let browser;
+  context.after(async () => {
+    await browser?.close();
+    host.close();
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  host.listen(0, "127.0.0.1");
+  await once(host, "listening");
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL });
+  const page = await browser.newPage();
+  await page.setViewportSize({ width: 950, height: 900 });
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const instant = Date.now();
+  let requests = 0;
+  let status = 200;
+  let value = { revision: "offline-ui-revision-1", settings: { ...maintenanceDefaults, enabled: true }, running: false,
+    lastRunAt: new Date(instant - 10000).toISOString(), lastFinishedAt: new Date(instant).toISOString(), nextRunAt: new Date(instant + 30000).toISOString(),
+    summary: { total: 9, processed: 9, checked: 7, healthy: 4, refreshed: 1, failed: 2, invalid: 1, quarantined: 1, removed: 0, skipped: 2, awaitingAuthorization: 1 }, error: null };
+  await page.route("**/api/maintenance", route => {
+    requests++;
+    return route.fulfill({ status, contentType: "application/json", headers: { "Access-Control-Allow-Origin": "null" }, body: JSON.stringify(status === 200 ? value : { error: "页面已过期" }) });
+  });
+  await page.clock.install();
+  await page.goto(`http://127.0.0.1:${host.address().port}`);
+  const frame = page.frameLocator("iframe");
+  await frame.locator("#maintenance").click();
+  await frame.locator("#maintenanceForm").waitFor();
+  await page.clock.pauseAt(new Date());
+  assert.equal(await frame.locator('[data-maintenance-count="healthy"]').textContent(), "4");
+  assert.equal(await frame.locator("#maintenanceProgress").getAttribute("max"), "9");
+  await frame.locator('[name="intervalMinutes"]').fill("45");
+  assert.match(await frame.locator("#maintenanceStatus").textContent(), /未保存/);
+  value = { ...value, running: true, lastFinishedAt: null, summary: { ...value.summary, processed: 3, healthy: 2 } };
+  await page.clock.runFor(11000);
+  await frame.locator("#maintenanceStatus").filter({ hasText: "正在维护" }).waitFor();
+  assert.equal(await frame.locator('[name="intervalMinutes"]').inputValue(), "45");
+  assert.equal(await frame.locator("#maintenanceProgress").getAttribute("value"), "3");
+  await frame.locator("body").evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const hiddenRequests = requests;
+  await page.clock.runFor(30000);
+  assert.equal(requests, hiddenRequests);
+  value = { ...value, revision: "offline-ui-revision-2", running: false, lastFinishedAt: new Date(instant + 30000).toISOString(), summary: { ...value.summary, processed: 9, healthy: 4 } };
+  await frame.locator("body").evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.clock.runFor(1);
+  await frame.locator("#maintenanceStatus").filter({ hasText: "后台设置已变更" }).waitFor();
+  assert.equal(await frame.locator('[name="intervalMinutes"]').inputValue(), "45");
+  assert.equal(await frame.locator("#maintenanceRun").isDisabled(), true);
+  assert.equal(await frame.locator('[data-maintenance-count="healthy"]').textContent(), "4");
+  for (const [width, colorScheme] of [[320, "light"], [390, "dark"], [950, "light"]]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    const layout = await frame.locator("#maintenanceModal").evaluate(modal => {
+      const bounds = modal.getBoundingClientRect();
+      const buttons = [...modal.querySelectorAll("button")].filter(button => button.getClientRects().length);
+      return { fits: modal.scrollWidth <= modal.clientWidth + 1,
+        buttonsFit: buttons.every(button => {
+          const rect = button.getBoundingClientRect();
+          return rect.left >= bounds.left && rect.right <= bounds.right;
+        }),
+        targets: buttons.every(button => button.getBoundingClientRect().height >= 44) };
+    });
+    assert.equal(layout.fits, true, `Maintenance panel overflows at ${width}px`);
+    assert.equal(layout.buttonsFit, true, `Maintenance controls overflow at ${width}px`);
+    if (width <= 640) assert.equal(layout.targets, true, `Maintenance targets too small at ${width}px`);
+    if (width === 390 && process.env.QA_MAINTENANCE_TELEMETRY_MOBILE_SCREENSHOT) await page.screenshot({ path: process.env.QA_MAINTENANCE_TELEMETRY_MOBILE_SCREENSHOT, animations: "disabled" });
+  }
+  if (process.env.QA_MAINTENANCE_TELEMETRY_SCREENSHOT) await page.screenshot({ path: process.env.QA_MAINTENANCE_TELEMETRY_SCREENSHOT, animations: "disabled" });
+  status = 401;
+  await page.clock.runFor(11000);
+  await frame.locator("#maintenanceError").filter({ hasText: "已过期" }).waitFor();
+  const expiredRequests = requests;
+  await page.clock.runFor(30000);
+  assert.equal(requests, expiredRequests);
   assert.deepEqual(errors, []);
 });
 

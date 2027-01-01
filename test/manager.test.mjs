@@ -421,7 +421,8 @@ test("credential expiry invalidates snapshots and secrets remain encrypted", asy
   assert.notStrictEqual(before, after);
   const publicData = JSON.stringify([before, after, await manager.audit()]);
   const ciphertext = await readFile(join(path, "manager.enc.json"), "utf8");
-  for (const secret of Object.values(credentials)) {
+  assert.equal(after.accounts[0].auth.expiresAt, credentials.expiresAt);
+  for (const secret of Object.entries(credentials).filter(([key]) => key !== "expiresAt").map(([, value]) => value)) {
     assert.equal(publicData.includes(secret), false);
     assert.equal(ciphertext.includes(secret), false);
   }

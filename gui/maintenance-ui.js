@@ -3,6 +3,9 @@ export const maintenanceLabels = { healthy: "已验证", limited: "额度用尽"
   invalid: "授权失效", "identity-mismatch": "账号与令牌不符", blocked: "访问被拦截", "rate-limited": "请求受限",
   "transient-error": "连接暂时失败", "unsupported-response": "响应格式不兼容" };
 
+export const authorizationLabels = { "authorization-required": "待官方授权", unverified: "令牌待验证", verified: "近期授权已验证",
+  "refresh-due": "待官方令牌续期", expired: "访问令牌已过期 · 需授权", invalid: "授权已失效", "identity-mismatch": "授权邮箱不符", "reauth-required": "需重新官方授权" };
+
 export function setupMaintenance({ api, refresh }) {
   const byId = id => document.getElementById(id);
   const dialog = byId("maintenanceModal");
@@ -15,38 +18,69 @@ export function setupMaintenance({ api, refresh }) {
   let timer;
   let generation = 0;
   let touched = false;
+  let lastValue;
+  let remoteChanged = false;
+  let pollError = false;
+  let resumePending = false;
   const error = text => { byId("maintenanceError").textContent = text; byId("maintenanceError").hidden = !text; };
   function controls() {
     byId("maintenanceFields").disabled = waiting;
     byId("maintenanceSave").disabled = waiting;
     byId("maintenanceReload").disabled = waiting;
-    byId("maintenanceRun").disabled = waiting || dirty || !saved?.enabled || running;
+    byId("maintenanceRun").disabled = waiting || dirty || remoteChanged || !saved?.enabled || running;
     const remove = form.elements.invalidPolicy.value === "remove";
     byId("removalOptions").hidden = !remove;
     byId("removalConsent").required = remove;
   }
   function showStatus(value) {
+    if (value.lastFinishedAt && value.lastFinishedAt !== lastValue?.lastFinishedAt) touched = true;
+    lastValue = value;
+    remoteChanged = value.revision !== revision;
     running = value.running;
     const summary = value.summary;
-    byId("maintenanceStatus").textContent = `${value.running ? "正在维护" : value.settings.enabled ? "后台维护已启用" : "后台维护未启用"}${dirty ? " · 有未保存设置" : ""}` +
-      (summary ? ` · 最近检查 ${summary.checked} 项，待授权 ${summary.awaitingAuthorization || 0}，跳过 ${summary.skipped}，检查失败 ${summary.failed}，续期 ${summary.refreshed}，失效 ${summary.invalid}，隔离 ${summary.quarantined}，移除 ${summary.removed}` : "") +
+    byId("maintenanceStatus").textContent = `${value.running ? "正在维护" : value.settings.enabled ? "后台维护已启用" : "后台维护未启用"}${dirty ? " · 有未保存设置" : ""}${remoteChanged ? " · 后台设置已变更，请重读后再操作" : ""}` +
       (value.error ? ` · ${value.error}` : "");
+    byId("maintenanceTelemetry").hidden = !summary;
+    if (summary) {
+      const total = summary.total || 0;
+      byId("maintenanceProgressLabel").textContent = `本轮已处理 ${summary.processed || 0} / ${total} · 跳过 ${summary.skipped || 0}`;
+      byId("maintenanceProgress").max = Math.max(1, total);
+      byId("maintenanceProgress").value = summary.processed || 0;
+      for (const field of dialog.querySelectorAll("[data-maintenance-count]")) field.textContent = summary[field.dataset.maintenanceCount] || 0;
+    }
+    const time = instant => instant ? new Date(instant).toLocaleString("zh-CN", { hour12: false }) : "—";
+    byId("maintenanceSchedule").textContent = `最近开始 ${time(value.lastRunAt)} · 最近结束 ${time(value.lastFinishedAt)} · 下一次扫描 ${value.settings.enabled ? time(value.nextRunAt) : "未启用"}`;
     controls();
+  }
+  function schedule(request, ms) {
+    clearTimeout(timer);
+    if (request === generation && dialog.open && !document.hidden) timer = setTimeout(() => poll(request), ms);
+  }
+  function settled() {
+    waiting = false;
+    controls();
+    if (resumePending) { resumePending = false; schedule(generation, 0); }
   }
   async function poll(request) {
     try {
       const value = await api("maintenance");
       if (request !== generation || !dialog.open) return;
       showStatus(value);
-      if (value.running) timer = setTimeout(() => poll(request), 2000);
+      if (pollError) { pollError = false; error(""); }
+      schedule(request, value.running ? 2000 : 10000);
     } catch (failure) {
-      if (request === generation && dialog.open) error(failure.message + " 请重读设置后重试。");
+      if (request === generation && dialog.open) {
+        pollError = true;
+        error(failure.message + " 请重读设置后重试。");
+        if (![401, 403].includes(failure.status)) schedule(request, 10000);
+      }
     }
   }
   async function read() {
     const request = ++generation;
     clearTimeout(timer);
     waiting = true;
+    pollError = false;
     controls();
     error("");
     try {
@@ -65,21 +99,26 @@ export function setupMaintenance({ api, refresh }) {
       showStatus(value);
       form.elements.namedItem("enabled").focus({ preventScroll: true });
       dialog.scrollTop = 0;
-      if (value.running) timer = setTimeout(() => poll(request), 2000);
+      schedule(request, value.running ? 2000 : 10000);
     } catch (failure) { if (request === generation) error(failure.message); }
-    finally { if (request === generation) { waiting = false; controls(); } }
+    finally { if (request === generation) settled(); }
   }
   byId("maintenance").onclick = () => {
     dialog.showModal();
     form.hidden = true;
+    byId("maintenanceTelemetry").hidden = true;
+    byId("maintenanceSchedule").textContent = "";
     byId("maintenanceStatus").textContent = "正在读取设置…";
     read();
   };
-  form.oninput = () => { dirty = true; controls(); };
+  form.oninput = () => { dirty = true; if (lastValue) showStatus(lastValue); else controls(); };
   form.onchange = form.oninput;
   async function save(event) {
     event.preventDefault();
     if (waiting || !form.reportValidity()) return;
+    const request = ++generation;
+    clearTimeout(timer);
+    pollError = false;
     const settings = Object.fromEntries(Object.keys(saved).map(key => {
       const field = form.elements.namedItem(key);
       return [key, field.type === "checkbox" ? field.checked : field.type === "number" ? Number(field.value) : field.value];
@@ -96,12 +135,12 @@ export function setupMaintenance({ api, refresh }) {
       showStatus(value);
       if (value.warning) error(value.warning);
     } catch (failure) { error(failure.message + " 写入不会自动重试；请保留设置并重读确认。"); }
-    finally { waiting = false; controls(); }
+    finally { schedule(request, running ? 2000 : 10000); settled(); }
   }
   form.onsubmit = save;
   byId("maintenanceSave").onclick = save;
   byId("maintenanceRun").onclick = async () => {
-    if (waiting || dirty || !saved?.enabled || running) return;
+    if (waiting || dirty || remoteChanged || !saved?.enabled || running) return;
     waiting = true;
     controls();
     error("");
@@ -111,13 +150,20 @@ export function setupMaintenance({ api, refresh }) {
       clearTimeout(timer);
       await poll(++generation);
     } catch (failure) { error(failure.message + " 请检查任务状态，不要重复提交。"); }
-    finally { waiting = false; controls(); }
+    finally { settled(); }
   };
   byId("maintenanceReload").onclick = read;
   byId("maintenanceClose").onclick = () => { if (!waiting) dialog.close(); };
   dialog.addEventListener("cancel", event => { if (waiting) event.preventDefault(); });
+  document.addEventListener("visibilitychange", () => {
+    clearTimeout(timer);
+    if (!dialog.open) return;
+    if (waiting) resumePending = !document.hidden;
+    else schedule(++generation, 0);
+  });
   dialog.addEventListener("close", () => {
     generation++;
+    resumePending = false;
     clearTimeout(timer);
     if (touched) { touched = false; refresh(); }
   });

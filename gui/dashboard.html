@@ -47,6 +47,7 @@
         <select id="group" aria-label="筛选分组"><option value="">全部分组</option><option value="normal">常用组</option><option value="burner">备用组</option></select>
         <select id="tag" aria-label="筛选标签"><option value="">全部标签</option></select>
         <select id="quotaFilter" aria-label="筛选图片额度"><option value="">全部额度</option><option value="available">有余额</option><option value="limited">已用尽</option><option value="blocked">限流或冷却</option><option value="review">待复核</option><option value="error">检查异常</option><option value="stale">数据过期</option><option value="unchecked">未检查</option></select>
+        <select id="authorizationFilter" aria-label="筛选授权状态"><option value="">全部授权状态</option><option value="authorization-required">待官方授权</option><option value="verified">近期已验证</option><option value="refresh-due">待官方续期</option><option value="unverified">待验证令牌</option><option value="attention">授权需处理</option></select>
         <select id="order" aria-label="排序方式"><option value="recent">最新登记</option><option value="health">健康度升序</option><option value="quota">额度升序</option><option value="checked">最近检查</option><option value="used">最近使用</option><option value="failures">图片失败最多</option></select>
       </div>
       <div id="bulk" hidden>
@@ -159,6 +160,21 @@ demo@example.org----备用----设计----待核对
     <h2 id="maintenanceTitle">自动维护</h2>
     <p id="maintenanceIntro" class="dialogIntro">关闭管理页后仍可运行，但 Magpie 或独立服务必须保持运行。启用后，访问令牌仅发送至 chatgpt.com；刷新令牌仅发送至 auth.openai.com。不会自动输入密码、验证码或绕过登录验证。</p>
     <p id="maintenanceStatus" role="status">正在读取设置…</p>
+    <section id="maintenanceTelemetry" class="dialogStack" aria-label="维护任务概览" hidden>
+      <div><label for="maintenanceProgress" id="maintenanceProgressLabel">本轮进度</label><progress id="maintenanceProgress" max="1" value="0" aria-labelledby="maintenanceProgressLabel"></progress></div>
+      <dl class="maintenanceMetrics">
+        <div><dt>已检查</dt><dd data-maintenance-count="checked">0</dd></div>
+        <div><dt>验证成功</dt><dd data-maintenance-count="healthy">0</dd></div>
+        <div><dt>令牌已续期</dt><dd data-maintenance-count="refreshed">0</dd></div>
+        <div><dt>待官方授权</dt><dd data-maintenance-count="awaitingAuthorization">0</dd></div>
+        <div><dt>检查失败</dt><dd data-maintenance-count="failed">0</dd></div>
+        <div><dt>确认失效</dt><dd data-maintenance-count="invalid">0</dd></div>
+        <div><dt>本轮新增隔离</dt><dd data-maintenance-count="quarantined">0</dd></div>
+        <div><dt>本轮移除</dt><dd data-maintenance-count="removed">0</dd></div>
+      </dl>
+      <p class="hint">验证成功包含额度未知和额度耗尽，不代表可立即生成。检查失败不会直接移除账号；隔离和清理仍需满足下方策略及宽限期。</p>
+    </section>
+    <p id="maintenanceSchedule" class="hint"></p>
     <form id="maintenanceForm" hidden>
       <fieldset id="maintenanceFields">
         <label><input name="enabled" type="checkbox"> 启用后台账号维护</label>
