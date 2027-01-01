@@ -103,6 +103,47 @@ class WebQuotaTests(unittest.TestCase):
         self.assertEqual(result["status"], "blocked")
         self.assertEqual(len(session.calls), 1)
 
+    def test_visible_challenges_and_response_header_stop_before_password(self):
+        responses = [
+            (200, '<html><script src="/cdn-cgi/challenge-platform/test.js"></script><h1>Verify <span>that you are</span> human</h1><input type="password"></html>', {}),
+            (200, '<html><title>Just a moment...</title><script src="/cdn-cgi/challenge-platform/test.js"></script></html>', {}),
+            (200, '<html><input type="password"></html>', {"Cf-Mitigated": "challenge"}),
+            (403, {"error": "sentinel_verification_required"}, {}),
+            (403, {"error": "captcha_required"}, {}),
+        ]
+        for response in responses:
+            with self.subTest(response=response):
+                worker, session, unused = self.worker(lambda *args: response)
+                result = worker.run({"action": "login", "email": EMAIL, "password": "fixture-password"})
+                self.assertEqual(result["quotaIssue"], "verification-required")
+                self.assertEqual(len(session.calls), 1)
+
+    def test_normal_password_page_with_passive_challenge_scripts_allows_standard_login(self):
+        for mfa in (False, True):
+            with self.subTest(mfa=mfa):
+                login = self.login_handler(mfa=mfa)
+
+                def handler(method, url, options):
+                    response = login(method, url, options)
+                    if method == "GET":
+                        return 200, '''<html><title>Sign in</title>
+                            <script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>
+                            <script>const message = "verify you are human";</script>
+                            <style>.cf-chl-container { display: none; }</style>
+                            <template>verify you are human</template>
+                            <!-- cf-chl-placeholder -->
+                            <form><input type="password"></form></html>''', {}
+                    return response
+
+                worker, session, unused = self.worker(handler)
+                result = worker.run({"action": "login", "email": EMAIL, "password": "fixture-password",
+                                     "totp": base64.b32encode(b"fixture-totp-key").decode()})
+                encoded = result["credentials"]["webAccessToken"].split(".")[1]
+                claims = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+                self.assertEqual(claims["email"], EMAIL)
+                self.assertIn("webExpiresAt", result["credentials"])
+                self.assertEqual(len(session.calls), 4 if mfa else 3)
+
     def test_missing_mfa_requires_official_interaction_not_bypass(self):
         worker, session, unused = self.worker(self.login_handler(mfa=True))
         result = worker.run({"action": "login", "email": EMAIL, "password": "fixture-password"})

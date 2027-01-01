@@ -9,6 +9,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 from urllib.request import getproxies
 
@@ -17,6 +18,25 @@ CLIENT = "app_2SKx67EdpoN0G6j64rFvigXD"
 CALLBACK = "https://platform.openai.com/auth/callback"
 AUTH_CLIENT = "eyJuYW1lIjoiYXV0aDAtc3BhLWpzIiwidmVyc2lvbiI6IjEuMjEuMCJ9"
 MAX_BODY = 1024 * 1024
+
+
+class PageText(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.hidden = 0
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "template"):
+            self.hidden += 1
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "template") and self.hidden:
+            self.hidden -= 1
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
 
 
 class Failure(Exception):
@@ -94,7 +114,13 @@ class WebQuota:
         except Exception:
             value = None
         text = body.decode("utf-8", errors="replace").lower()
-        if any(marker in text for marker in ("verify you are human", "cf-chl-", "challenge-platform")):
+        page = PageText()
+        page.feed(text)
+        visible = " ".join(" ".join(page.parts).split())
+        challenge_header = any(name.lower() == "cf-mitigated" and str(value).lower() == "challenge"
+                               for name, value in response.headers.items())
+        if challenge_header or any(marker in visible for marker in (
+                "verify you are human", "verify that you are human", "just a moment", "cf-chl-", "challenge-platform")):
             raise Failure("blocked", "verification-required")
         if response.status_code >= 400:
             if "unsupported_country" in text:
