@@ -4,6 +4,7 @@ import { maintenanceLabels, setupMaintenance } from "./maintenance-ui.js";
 const byId = id => document.getElementById(id);
 const searchIndex = new WeakMap();
 const icons = {
+  link: "M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2",
   refresh: "M20 5v6h-6M4 19v-6h6M4 9a8.4 8.4 0 0 1 16 2M20 15a8.4 8.4 0 0 1-16-2",
   history: "M3 4v6h6M4 9a8.8 8.8 0 1 1 0 7M12 7v5l3 2",
   sync: "M12 3v12m-5-5 5 5 5-5M4 14v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5",
@@ -685,4 +686,6 @@ for (const [name, kind] of Object.entries({ batchTags: "tags", move: "group", pa
   byId(name).onclick = () => openDialog(kind, visible.filter(row => selected.has(row.id) && (kind === "pause" ? !row.meta.disabled : kind === "resume" ? row.meta.disabled : true)));
 }
 setupMaintenance({ api, refresh: () => load(true) });
+byId("providerHelp").onclick = () => byId("providerModal").showModal();
+byId("closeProvider").onclick = () => byId("providerModal").close();
 load();

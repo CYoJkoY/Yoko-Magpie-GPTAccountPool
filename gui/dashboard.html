@@ -19,6 +19,7 @@
       <nav aria-label="管理操作">
         <button id="refresh" aria-label="刷新列表" title="刷新列表" data-icon="refresh"></button>
         <button id="audit" data-icon="history">操作记录</button>
+        <button id="providerHelp" data-icon="link">接入供应商</button>
         <button id="maintenance" data-icon="shield">自动维护</button>
         <button id="sync" data-icon="sync">本机同步</button>
         <button id="add" class="primary" data-icon="plus" title="也可以直接拖放文件到页面">批量导入</button>
@@ -56,8 +57,21 @@
       <div id="empty"><h2 id="emptyTitle">正在读取…</h2><p id="emptyText"></p><button id="reset" hidden>清空筛选</button></div>
       <footer hidden id="pages"><span id="total"></span><button id="prev" aria-label="上一页" data-icon="left"></button><span id="page"></span><button id="next" aria-label="下一页" data-icon="right"></button></footer>
     </section>
-    <p class="footnote" data-icon="shield">分组、暂停和移除仅影响本列表。余额仅统计近 24 小时内有效的本机记录，不含暂停、限流及冷却账号。成功率按本机累计调用计算，并非实时查询。</p>
+    <p class="footnote" data-icon="shield">分组仅用于整理；暂停和移除会阻止账号接受新的号池调用，不会撤销已发出的请求。余额仅统计近 24 小时内有效的本机记录，不含暂停、限流及冷却账号。成功率按本机累计调用计算。</p>
   </main>
+  <dialog id="providerModal" aria-labelledby="providerTitle" aria-describedby="providerIntro">
+    <h2 id="providerTitle">把号池接入 Magpie 供应商</h2>
+    <p id="providerIntro">账号管理页与供应商使用同一个加密号池，无需再次复制令牌。</p>
+    <ol class="providerSteps">
+      <li>在本页导入有效的 Codex OAuth 访问令牌或刷新令牌，并确保账号没有暂停或失效。</li>
+      <li>打开 Magpie 的<strong>设置 → 供应商</strong>，找到 <strong>GPTFree 账号池</strong>。</li>
+      <li>选择<strong>连接本地账号池（无需复制令牌）</strong>，然后刷新模型列表。</li>
+      <li>在聊天中选择此供应商返回的模型。若刚更新插件仍未出现供应商，请重新加载插件或重启 Magpie。</li>
+    </ol>
+    <p class="hint">供应商标识：<code>gptfree-manager-pool</code>。目前接入 Codex / Responses，支持流式回复、工具调用和模型已声明的图片输入；不提供网页生图桥接。仅有邮箱、密码、TOTP 或网页会话的账号不能直接调用该接口。</p>
+    <p class="hint">请求前按需刷新已授权的令牌；“自动维护”中的令牌刷新开关同样生效。若出现人工验证或授权撤销，请重新授权，不会自动代输密码或绕过验证。插件不会在生成失败后换号重发；Magpie 自身的重试设置仍需单独检查。</p>
+    <div class="actions"><button id="closeProvider" type="button" class="primary">知道了</button></div>
+  </dialog>
   <dialog id="modal" aria-labelledby="title">
     <div id="editor">
       <h2 id="title"></h2><p id="intro"></p>

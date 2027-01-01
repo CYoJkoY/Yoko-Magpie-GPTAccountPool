@@ -24,15 +24,19 @@ async function fixture(context) {
   return { base, headers };
 }
 
-test("Magpie entry, bridge and named plugin hook agree on configuration", async () => {
+test("Magpie entry, bridge and named plugin hook agree on configuration", async context => {
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url)));
   const { page } = manifest.magpie;
   assert.ok(manifest.keywords.includes("magpie-page"));
   assert.equal(page.service.port, 37991);
   assert.equal(page.keepAlive, true);
   assert.match(await readFile(new URL(`../${page.file}`, import.meta.url), "utf8"), /_magpie\/bridge.js/);
-  assert.deepEqual(Object.keys(plugin), ["GPTFreeManagerPlugin"]);
-  await assert.rejects(plugin.GPTFreeManagerPlugin({}, { port: -1 }), /端口/);
+  assert.deepEqual(Object.keys(plugin), ["GPTFreeManagerPlugin", "GPTFreePoolPlugin"]);
+  const warning = context.mock.method(console, "error", () => {});
+  assert.deepEqual(await plugin.GPTFreeManagerPlugin({}, { port: -1 }), {});
+  assert.equal(warning.mock.callCount(), 1);
+  assert.match(warning.mock.calls[0].arguments[0], /供应商仍可加载/);
+  assert.equal((await plugin.GPTFreePoolPlugin()).auth.provider, "gptfree-manager-pool");
 });
 
 test("service waits for a previous instance, reports a conflict and cancels pending retries", async context => {

@@ -34,11 +34,13 @@ async function fixture(context) {
   async function host(port, expected = "ready") {
     const source = `
       import { createInterface } from "node:readline";
-      import { GPTFreeManagerPlugin } from ${JSON.stringify(new URL("../index.mjs", import.meta.url).href)};
+      import { GPTFreeManagerPlugin, GPTFreePoolPlugin } from ${JSON.stringify(new URL("../index.mjs", import.meta.url).href)};
       const input = createInterface({ input: process.stdin });
       input.on("line", async line => {
         try {
           await GPTFreeManagerPlugin({}, { port: Number(line) });
+          const hooks = await GPTFreePoolPlugin();
+          if (hooks.auth?.provider !== "gptfree-manager-pool") throw new Error("provider missing");
           console.log("ready");
         } catch (error) {
           console.log(error.code || error.message);
@@ -130,7 +132,7 @@ test("new host replaces an older listener without exiting its host or accepting 
   const current = await host(first.port);
   assert.equal(old.child.exitCode, null);
   assert.equal(await status(first.port, key), 401);
-  assert.match(await old.start(first.port), /停用/);
+  assert.equal(await old.start(first.port), "ready");
   const nextKey = await pageKey(first.port);
   assert.equal(await status(first.port, nextKey), 200);
   const failedUpdate = controller({ parent: process.pid, retryMs: 200 });
@@ -147,14 +149,14 @@ test("new host replaces an older listener without exiting its host or accepting 
   assert.deepEqual(await readdir(join(root, ".manager-hosts")), []);
 });
 
-test("a blocked replacement host leaves the previous listener and its sessions intact", async context => {
+test("a blocked GUI leaves the provider registered and the previous listener and sessions intact", async context => {
   const { reserve, host } = await fixture(context);
   const first = await reserve();
   const busy = await reserve();
   await first.close();
   const original = await host(first.port);
   const key = await pageKey(first.port);
-  await host(busy.port, "EADDRINUSE");
+  await host(busy.port);
   assert.equal(await status(first.port, key), 200);
   assert.equal(await original.start(first.port), "ready");
   await busy.close();

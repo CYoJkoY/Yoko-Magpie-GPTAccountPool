@@ -44,6 +44,8 @@ manager.key
 .manager-hosts/
 .manager-*.tmp
 pool-stats.json
+provider-stats.json
+.provider-stats-*.tmp
 maintenance-settings.json
 .maintenance.lock
 .maintenance-*.tmp

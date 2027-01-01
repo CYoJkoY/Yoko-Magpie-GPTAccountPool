@@ -1,0 +1,382 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { test } from "node:test";
+import { createPoolProvider } from "../lib/pool-provider.mjs";
+import { providerID, poolMarker, codexBase } from "../lib/provider-config.mjs";
+import { accountEligibility, createPoolRuntime } from "../lib/pool-runtime.mjs";
+import { flushProviderStats } from "../lib/provider-stats.mjs";
+import { createManager } from "../lib/manager.mjs";
+import { createAccountMaintenance } from "../lib/account-maintenance.mjs";
+import { acquireAccountLease, releaseAccountLease, changeWithRetry } from "../lib/account-lease.mjs";
+import { changeVault, readVault } from "../lib/pool-vault.mjs";
+
+const auth = { type: "api", key: poolMarker };
+const initialTime = Date.parse("2026-12-01T12:00:00Z");
+const account = (email = "synthetic@example.org", credentials = { accessToken: "synthetic-access" }) =>
+  ({ email, group: "normal", meta: { disabled: false, tags: [], note: "" }, addedAt: new Date(initialTime).toISOString(), credentials });
+const catalog = slugs => Response.json({ models: slugs.map(slug => ({ slug, display_name: slug, context_window: 128000,
+  max_output_tokens: 16000, input_modalities: ["text", "image"], base_instructions: "Synthetic test instructions" })) });
+const sse = events => new Response(events.map(value => `data: ${JSON.stringify(value)}\n\n`).join(""), {
+  headers: { "Content-Type": "text/event-stream", "Set-Cookie": "synthetic-secret" },
+});
+const finished = () => sse([{ type: "response.output_text.delta", delta: "Synthetic reply" },
+  { type: "response.completed", response: { id: "resp_synthetic", object: "response", status: "completed", output: [], usage: { input_tokens: 1, output_tokens: 2 } } }]);
+const request = (extra = {}) => ({ method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer must-not-forward" },
+  body: JSON.stringify({ model: "synthetic-model", input: "Synthetic request", ...extra }) });
+
+async function fixture(context, rows = [account()]) {
+  const root = await mkdtemp(join(tmpdir(), "gptfree-provider-"));
+  context.after(async () => {
+    await flushProviderStats(root);
+    for (let attempt = 0; attempt < 20; attempt++) {
+      try { await rm(root, { recursive: true, force: true }); return; }
+      catch (error) { if (attempt === 19) throw error; await delay(20); }
+    }
+  });
+  await changeVault(root, (await readVault(root)).revision, current => { current.push(...rows); return { changed: rows.length }; });
+  return root;
+}
+
+async function loader(hooks, getAuth = async () => auth) { return hooks.auth.loader(getAuth); }
+
+test("native hooks register a distinct provider, preserve overrides and connect without copying credentials", async context => {
+  const root = await fixture(context);
+  const hooks = createPoolProvider(root, { now: () => initialTime });
+  const config = {};
+  await hooks.config(config);
+  assert.equal(config.provider[providerID].api, codexBase);
+  config.provider[providerID].name = "Personal label";
+  await hooks.config(config);
+  assert.equal(config.provider[providerID].name, "Personal label");
+  assert.equal(hooks.auth.provider, hooks.provider.id);
+  assert.equal(hooks.auth.methods[0].keyless, true);
+  assert.deepEqual(await hooks.auth.methods[0].authorize(), { type: "success", key: poolMarker });
+  assert.deepEqual(await hooks.auth.loader(async () => ({ type: "api", key: "unrelated" })), {});
+  assert.deepEqual(await hooks.provider.models({}, { auth: { type: "api", key: "unrelated" } }), {});
+  assert.equal(JSON.stringify(await loader(hooks)).includes("synthetic-access"), false);
+});
+
+test("password-only, expired, paused and explicitly invalid accounts cannot activate the provider", async context => {
+  const rows = [account("password@example.org", { password: "synthetic-password" }),
+    { ...account("paused@example.org"), meta: { disabled: true } },
+    { ...account("invalid@example.org"), maintenance: { status: "invalid" } },
+    account("expired@example.org", { accessToken: "old", expiresAt: "2020-01-01T00:00:00Z" })];
+  const root = await fixture(context, rows);
+  const hooks = createPoolProvider(root, { now: () => initialTime });
+  const result = await hooks.auth.methods[0].authorize();
+  assert.equal(result.type, "failed");
+  assert.equal(JSON.stringify(result).includes("synthetic-password"), false);
+  assert.equal(accountEligibility(account("tokens@example.org", { sessionToken: "web-only" }), initialTime), "missing-token");
+});
+
+test("model discovery is authenticated, coalesced, cloned and invalidated by account eligibility", async context => {
+  const root = await fixture(context);
+  let calls = 0;
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
+    calls++;
+    assert.equal(new URL(url).pathname, "/backend-api/codex/models");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.headers.get("authorization"), "Bearer synthetic-access");
+    await delay(5);
+    return catalog(["synthetic-model"]);
+  } });
+  const results = await Promise.all(Array.from({ length: 6 }, () => hooks.provider.models({}, { auth })));
+  assert.equal(calls, 1);
+  assert.equal(results[0]["synthetic-model"].api.npm, "@ai-sdk/openai");
+  results[0]["synthetic-model"].name = "Changed";
+  assert.equal(results[1]["synthetic-model"].name, "synthetic-model");
+  await changeVault(root, (await readVault(root)).revision, rows => { rows[0].providerStats = { successCalls: 1 }; return { changed: 1 }; });
+  await hooks.provider.models({}, { auth });
+  assert.equal(calls, 1);
+  await changeVault(root, (await readVault(root)).revision, rows => { rows[0].meta.disabled = true; return { changed: 1 }; });
+  await assert.rejects(hooks.provider.models({}, { auth }), /没有可调用账号/);
+});
+
+test("Responses requests use selected registry credentials and aggregate non-streaming output", async context => {
+  const root = await fixture(context);
+  const revision = (await readVault(root)).revision;
+  let posts = 0;
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
+    if (new URL(url).pathname.endsWith("/models")) return catalog(["synthetic-model"]);
+    posts++;
+    assert.equal(url, `${codexBase}/responses`);
+    assert.equal(init.headers.get("authorization"), "Bearer synthetic-access");
+    assert.equal(init.headers.get("x-untrusted"), null);
+    assert.equal(init.redirect, "error");
+    assert.equal(init.credentials, "omit");
+    const body = JSON.parse(init.body);
+    assert.equal(body.stream, true);
+    assert.equal(body.store, false);
+    assert.equal(body.instructions, "Synthetic test instructions");
+    assert.equal(body.temperature, undefined);
+    assert.equal(body.input[0].content[0].text, "Synthetic request");
+    return finished();
+  } });
+  const options = await loader(hooks);
+  const response = await options.fetch(`${codexBase}/responses`, request({ temperature: 0.5, max_output_tokens: 20 }));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).id, "resp_synthetic");
+  assert.equal(response.headers.get("set-cookie"), null);
+  assert.equal(posts, 1);
+  let snapshot;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    snapshot = await createManager(root).snapshot();
+    if (snapshot.accounts[0].successCalls === 1) break;
+    await delay(10);
+  }
+  assert.equal(snapshot.accounts[0].successCalls, 1);
+  assert.equal(snapshot.accounts[0].textSuccessCalls, 1);
+  assert.equal(snapshot.revision, revision);
+  assert.equal(JSON.stringify(snapshot).includes("synthetic-access"), false);
+});
+
+test("URLs, stateful histories and malformed requests are rejected before upstream access", async context => {
+  const root = await fixture(context);
+  let calls = 0;
+  const hooks = createPoolProvider(root, { fetcher: async () => { calls++; throw new Error("must not call"); } });
+  const options = await loader(hooks);
+  for (const url of ["https://example.org/responses", `${codexBase}/responses?forward=1`, `${codexBase}/chat/completions`, `${codexBase}/responses#fragment`]) {
+    assert.equal((await options.fetch(url, request())).status, 400);
+  }
+  for (const body of ["null", "[1]", "bad-json", JSON.stringify({ model: "synthetic-model", input: "test", stream: "true" }),
+    JSON.stringify({ model: "synthetic-model", input: [{ type: "item_reference", id: "prior" }] }),
+    JSON.stringify({ model: "synthetic-model", input: "test", previous_response_id: "prior" })]) {
+    assert.equal((await options.fetch(`${codexBase}/responses`, { method: "POST", body })).status, 400);
+  }
+  assert.equal(calls, 0);
+});
+
+test("auth storage failures are sanitized before loading or dispatching a request", async context => {
+  const root = await fixture(context);
+  const hooks = createPoolProvider(root);
+  let available = false;
+  const getAuth = async () => {
+    if (!available) throw new Error("sensitive-auth-file-content");
+    return auth;
+  };
+  await assert.rejects(hooks.auth.loader(getAuth), error => error.code === "connection_unavailable" && !error.message.includes("sensitive"));
+  available = true;
+  const options = await hooks.auth.loader(getAuth);
+  available = false;
+  const response = await options.fetch(codexBase + "/responses", { method: "POST", body: "{}" });
+  assert.equal(response.status, 503);
+  const result = await response.text();
+  assert.match(result, /connection_unavailable/);
+  assert.ok(!result.includes("sensitive"));
+});
+
+test("native disconnect is checked again for every request", async context => {
+  const root = await fixture(context);
+  let current = auth;
+  let calls = 0;
+  const hooks = createPoolProvider(root, { fetcher: async () => { calls++; return finished(); } });
+  const options = await loader(hooks, async () => current);
+  current = undefined;
+  const response = await options.fetch(`${codexBase}/responses`, request());
+  assert.equal(response.status, 401);
+  assert.equal(calls, 0);
+});
+
+test("HTTP failures are sanitized, enter cooldown and never replay a generation", async context => {
+  const root = await fixture(context, [account("first@example.org"), account("second@example.org", { accessToken: "second-token" })]);
+  const tokens = [];
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
+    if (new URL(url).pathname.endsWith("/models")) return catalog(["synthetic-model"]);
+    tokens.push(init.headers.get("authorization"));
+    return new Response("synthetic-secret-upstream-body", { status: 429, headers: { "Retry-After": "120", "Set-Cookie": "synthetic-secret" } });
+  } });
+  const options = await loader(hooks);
+  const first = await options.fetch(`${codexBase}/responses`, request());
+  assert.equal(first.status, 429);
+  assert.equal(first.headers.get("retry-after"), "120");
+  assert.equal(first.headers.get("set-cookie"), null);
+  assert.equal((await first.text()).includes("synthetic-secret"), false);
+  assert.equal(tokens.length, 1);
+  await options.fetch(`${codexBase}/responses`, request());
+  assert.deepEqual(tokens, ["Bearer synthetic-access", "Bearer second-token"]);
+});
+
+test("expired-token refresh is shared with maintenance and rotated credentials are saved before use", async context => {
+  const root = await fixture(context, [account("synthetic@example.org", { refreshToken: "rt-synthetic" })]);
+  let refreshes = 0;
+  let posts = 0;
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
+    if (String(url).includes("/oauth/token")) {
+      refreshes++;
+      assert.equal(JSON.parse(init.body).refresh_token, "rt-synthetic");
+      return Response.json({ access_token: "fresh-token", refresh_token: "rt-rotated", expires_in: 3600 });
+    }
+    assert.equal((await readVault(root)).rows[0].credentials.refreshToken, "rt-rotated");
+    assert.equal(init.headers.get("authorization"), "Bearer fresh-token");
+    if (new URL(url).pathname.endsWith("/models")) return catalog(["synthetic-model"]);
+    posts++;
+    return finished();
+  } });
+  const lease = await acquireAccountLease(root);
+  const discovering = hooks.provider.models({}, { auth });
+  await delay(50);
+  assert.equal(refreshes, 0);
+  await releaseAccountLease(root, lease.nonce);
+  await discovering;
+  const options = await loader(hooks);
+  assert.equal((await options.fetch(`${codexBase}/responses`, request())).status, 200);
+  assert.equal(refreshes, 1);
+  assert.equal(posts, 1);
+});
+
+test("disabled refresh never sends stored refresh tokens", async context => {
+  const root = await fixture(context, [account("synthetic@example.org", { refreshToken: "rt-synthetic" })]);
+  const worker = createAccountMaintenance(root);
+  context.after(() => worker.close());
+  const state = await worker.status();
+  await worker.saveSettings({ revision: state.revision, settings: { ...state.settings, refreshTokens: false } });
+  let calls = 0;
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async () => { calls++; return finished(); } });
+  const options = await loader(hooks);
+  assert.equal((await options.fetch(`${codexBase}/responses`, request())).status, 401);
+  assert.equal(calls, 0);
+});
+
+test("streaming preserves UTF-8 across chunks and handles Request input", async context => {
+  const root = await fixture(context);
+  const events = new TextEncoder().encode(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: "中文" })}\r\n\r\ndata: ${JSON.stringify({ type: "response.completed", response: { id: "synthetic", status: "completed" } })}\r\n\r\n`);
+  const hooks = createPoolProvider(root, { fetcher: async url => {
+    if (new URL(url).pathname.endsWith("/models")) return catalog(["synthetic-model"]);
+    let offset = 0;
+    return new Response(new ReadableStream({ pull(controller) {
+      if (offset === events.length) { controller.close(); return; }
+      controller.enqueue(events.slice(offset, ++offset));
+    } }), { headers: { "Content-Type": "text/event-stream" } });
+  } });
+  const options = await loader(hooks);
+  const response = await options.fetch(new Request(`${codexBase}/responses`, request({ stream: true })));
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  assert.match(text, /中文/);
+  assert.match(text, /response.completed/);
+});
+
+test("upstream stream errors are sanitized and truncated streams fail rather than replay", async context => {
+  const root = await fixture(context);
+  let posts = 0;
+  const hooks = createPoolProvider(root, { fetcher: async url => {
+    if (new URL(url).pathname.endsWith("/models")) return catalog(["synthetic-model"]);
+    posts++;
+    return posts === 1 ? sse([{ type: "error", message: "synthetic-secret-token", code: "synthetic-secret" }]) :
+      sse([{ type: "response.output_text.delta", delta: "partial" }]);
+  } });
+  const options = await loader(hooks);
+  const first = await options.fetch(`${codexBase}/responses`, request({ stream: true }));
+  const text = await first.text();
+  assert.match(text, /upstream_failed/);
+  assert.equal(text.includes("synthetic-secret"), false);
+  const second = await options.fetch(`${codexBase}/responses`, request({ stream: true }));
+  await assert.rejects(second.text(), /流式连接中断/);
+  assert.equal(posts, 2);
+});
+
+test("caller cancellation releases streaming reservations and aborts the upstream", async context => {
+  const root = await fixture(context);
+  let cancellations = 0;
+  const signals = [];
+  const hooks = createPoolProvider(root, { fetcher: async (url, init) => {
+    if (new URL(url).pathname.endsWith("/models")) return catalog(["synthetic-model"]);
+    signals.push(init.signal);
+    return new Response(new ReadableStream({ cancel() { cancellations++; } }), { headers: { "Content-Type": "text/event-stream" } });
+  } });
+  const options = await loader(hooks);
+  const first = await options.fetch(`${codexBase}/responses`, request({ stream: true }));
+  await first.body.cancel();
+  const controller = new AbortController();
+  const second = await options.fetch(`${codexBase}/responses`, { ...request({ stream: true }), signal: controller.signal });
+  controller.abort();
+  await assert.rejects(second.text(), /请求已取消/);
+  assert.equal(cancellations, 2);
+  assert.ok(signals.every(signal => signal.aborted));
+});
+
+test("paused accounts and model permissions are rechecked before any generation", async context => {
+  const root = await fixture(context, [account("first@example.org"), account("second@example.org", { accessToken: "second-token" })]);
+  const tokens = [];
+  const hooks = createPoolProvider(root, { fetcher: async (url, init) => {
+    if (new URL(url).pathname.endsWith("/models")) return catalog(init.headers.get("authorization") === "Bearer synthetic-access" ? ["other-model"] : ["synthetic-model"]);
+    tokens.push(init.headers.get("authorization"));
+    return finished();
+  } });
+  const options = await loader(hooks);
+  const result = await options.fetch(`${codexBase}/responses`, request());
+  assert.equal(result.status, 200);
+  assert.deepEqual(tokens, ["Bearer second-token"]);
+  await changeWithRetry(root, rows => { rows.forEach(row => { row.meta.disabled = true; }); return { changed: 2 }; });
+  assert.equal((await options.fetch(`${codexBase}/responses`, request())).status, 503);
+  assert.equal(tokens.length, 1);
+});
+
+test("refresh races preserve a newly imported credential instead of overwriting it", async context => {
+  const root = await fixture(context, [account("synthetic@example.org", { refreshToken: "rt-synthetic" })]);
+  const hooks = createPoolProvider(root, { fetcher: async url => {
+    assert.match(String(url), /oauth\/token/);
+    await changeVault(root, (await readVault(root)).revision, rows => { rows[0].credentials = { accessToken: "user-replacement" }; return { changed: 1 }; });
+    return Response.json({ access_token: "rotated", refresh_token: "rotated-refresh", expires_in: 3600 });
+  } });
+  const options = await loader(hooks);
+  const result = await options.fetch(`${codexBase}/responses`, request());
+  assert.equal(result.status, 409);
+  assert.deepEqual((await readVault(root)).rows[0].credentials, { accessToken: "user-replacement" });
+});
+
+test("runtime enforces bounded per-host concurrency without overwriting removed records", async context => {
+  const root = await fixture(context, [account("one@example.org"), account("two@example.org"), account("three@example.org")]);
+  const runtime = createPoolRuntime(root);
+  const first = await runtime.reserve();
+  const second = await runtime.reserve();
+  await assert.rejects(runtime.reserve(), error => error.status === 429 && error.code === "pool_busy");
+  assert.notEqual(first.row.email, second.row.email);
+  await changeVault(root, (await readVault(root)).revision, rows => { rows.splice(rows.findIndex(row => row.email === first.row.email), 1); return { changed: 1 }; });
+  await assert.rejects(runtime.assertCurrent(first.row), /账号在请求发出前已被更改/);
+  first.release();
+  second.release();
+});
+
+test("invalid catalogs, storage corruption and network errors never expose upstream or storage details", async context => {
+  const root = await fixture(context);
+  const hooks = createPoolProvider(root, { fetcher: async () => { throw new Error("synthetic-secret-path-token"); } });
+  await assert.rejects(hooks.provider.models({}, { auth }), error => !error.message.includes("synthetic-secret"));
+  await writeFile(join(root, "manager.enc.json"), "broken-file");
+  await assert.rejects(hooks.provider.models({}, { auth }), error => error.code === "registry_unavailable");
+});
+
+test("safe model discovery skips rejected authorizations and refreshes a rejected token once", async context => {
+  const root = await fixture(context, [account("first@example.org"), account("second@example.org", { accessToken: "second-token", refreshToken: "rt-synthetic" })]);
+  const requests = [];
+  const hooks = createPoolProvider(root, { fetcher: async (url, init) => {
+    requests.push(String(url));
+    if (String(url).endsWith("/oauth/token")) return Response.json({ access_token: "refreshed", refresh_token: "rotated", expires_in: 3600 });
+    const token = init.headers.get("authorization");
+    if (token === "Bearer synthetic-access") return new Response("private-error", { status: 403 });
+    if (token === "Bearer second-token") return new Response("private-error", { status: 401 });
+    assert.equal(token, "Bearer refreshed");
+    assert.equal((await readVault(root)).rows[1].credentials.refreshToken, "rotated");
+    return catalog(["synthetic-model"]);
+  } });
+  const models = await hooks.provider.models({}, { auth });
+  assert.ok(models["synthetic-model"]);
+  assert.equal(requests.filter(url => url.includes("/oauth/token")).length, 1);
+  assert.equal(requests.filter(url => url.includes("/models")).length, 3);
+  assert.equal(requests.some(url => url.endsWith("/responses")), false);
+});
+
+test("generation 401 does not refresh and replay an already sent request", async context => {
+  const root = await fixture(context, [account("synthetic@example.org", { accessToken: "unexpired", refreshToken: "rt-synthetic" })]);
+  const paths = [];
+  const hooks = createPoolProvider(root, { fetcher: async url => {
+    paths.push(new URL(url).pathname);
+    return String(url).includes("/models?") ? catalog(["synthetic-model"]) : new Response("private-error", { status: 401 });
+  } });
+  const options = await loader(hooks);
+  assert.equal((await options.fetch(`${codexBase}/responses`, request())).status, 401);
+  assert.deepEqual(paths, ["/backend-api/codex/models", "/backend-api/codex/responses"]);
+});

@@ -2,6 +2,7 @@ import { pathToFileURL } from "node:url";
 import { startGuiServer } from "./lib/gui-service.mjs";
 import { poolDir } from "./lib/pool-vault.mjs";
 import { createLifecycle } from "./lib/service-lifecycle.mjs";
+import { createPoolProvider } from "./lib/pool-provider.mjs";
 
 function managementPort(value) {
   const port = Number(value ?? 37991);
@@ -9,17 +10,31 @@ function managementPort(value) {
   return port;
 }
 
-export async function GPTFreeManagerPlugin(ctx, options = {}) {
-  const port = managementPort(options?.port);
+export async function GPTFreePoolPlugin() {
   const root = poolDir();
-  const key = Symbol.for(`magpie-gptfree-manager:host:${root}`);
-  if (!globalThis[key]) {
-    const lifecycle = createLifecycle({ root });
-    globalThis[key] = lifecycle;
-    process.stdin.once("end", lifecycle.stop);
-    process.stdin.once("close", lifecycle.stop);
+  const key = Symbol.for(`magpie-gptfree-manager:provider:${root}`);
+  if (globalThis[key]?.factory !== createPoolProvider) {
+    globalThis[key] = { factory: createPoolProvider, hooks: createPoolProvider(root) };
   }
-  await globalThis[key].start(port, GPTFreeManagerPlugin, startGuiServer);
+  return globalThis[key].hooks;
+}
+
+export async function GPTFreeManagerPlugin(ctx, options = {}) {
+  try {
+    const port = managementPort(options?.port);
+    const root = poolDir();
+    const key = Symbol.for(`magpie-gptfree-manager:host:${root}`);
+    if (!globalThis[key]) {
+      const lifecycle = createLifecycle({ root });
+      globalThis[key] = lifecycle;
+      process.stdin.once("end", lifecycle.stop);
+      process.stdin.once("close", lifecycle.stop);
+    }
+    await globalThis[key].start(port, GPTFreeManagerPlugin, startGuiServer);
+  } catch (error) {
+    const reason = error?.code === "EADDRINUSE" ? "管理页端口已被占用，请更换插件端口后重试。" : "管理页未能启动，请检查端口设置或重新启用插件。";
+    console.error(`[GPTFree] ${reason}供应商仍可加载。`);
+  }
   return {};
 }
 

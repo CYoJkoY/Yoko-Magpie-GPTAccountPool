@@ -76,6 +76,20 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   await frame.locator("#emails").fill("synthetic@example.org\nsecond@example.org");
   await save();
   await frame.getByText("sy***@example.org").waitFor();
+  await click("#providerHelp");
+  await frame.locator("#providerModal[open]").waitFor();
+  if (process.env.DASHBOARD_SCREENSHOT) await page.screenshot({ path: process.env.DASHBOARD_SCREENSHOT });
+  assert.match(await text("#providerModal"), /gptfree-manager-pool/);
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    for (const width of [320, 390, 840, 1220]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.ok(await frame.locator("#providerModal").evaluate(element => element.scrollWidth <= element.clientWidth), `provider dialog overflow at ${width}px ${scheme}`);
+    }
+  }
+  await click("#closeProvider");
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.setViewportSize({ width: 1220, height: 900 });
   const unchanged = page.waitForResponse(response => response.url().includes("/api/accounts?since="));
   await click("#refresh");
   assert.equal((await unchanged).status(), 204);

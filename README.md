@@ -1,6 +1,6 @@
-# GPTFree Account Manager
+# GPTFree Account Pool for Magpie
 
-GPTFree Account Manager is a Magpie plugin for organizing account records, reviewing usage, and optionally maintaining authorized account tokens in the background. It keeps a separate, encrypted registry. **The source account pool is never modified.** Registry actions are local; explicitly enabled maintenance contacts the account service and may rotate refresh tokens.
+GPTFree Account Pool combines an encrypted account dashboard with a native Magpie provider. Manage authorized account credentials, discover available Codex models, and send Responses requests directly from Magpie. Background maintenance is optional. **Source pool files are never modified.** Provider requests and enabled maintenance contact the account service; token refresh can rotate credentials.
 
 ## Install in Magpie
 
@@ -11,6 +11,27 @@ https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool
 ```
 
 Open the GPTFree account management page in Magpie to get started. The plugin interface is currently in Chinese.
+
+### Connect the pool as a provider
+
+1. Import at least one account with a valid **Codex OAuth access token or refresh token** into the management page. Enable the account if it is paused.
+2. In Magpie, open **Settings > Providers**, find **GPTFree 账号池**, and choose **连接本地账号池（无需复制令牌）** (connect the local pool). No API key needs to be copied.
+3. Refresh the provider's model list, then select one of those models in a conversation. The provider ID is `gptfree-manager-pool`.
+4. If the provider is missing after an upgrade, reload the plugin or restart Magpie. The dashboard's **接入供应商** button repeats these steps.
+
+The dashboard and provider share the same encrypted registry. There is no second credential store in Magpie: its provider entry stores only a local connection marker. Provider initialization and requests do not depend on the dashboard's HTTP port, so a management-page port conflict does not remove the provider.
+
+**Supported transport:** authorized Codex OAuth at the fixed `https://chatgpt.com/backend-api/codex` endpoint, with Responses streaming, non-streaming aggregation, tool calls, and image input where declared by the model catalog. Only models actually returned by the upstream catalog are listed. Catalog entries are cached for 60 seconds, invalidated by credential or eligibility changes, and rechecked per account before generation. A request may check up to three accounts' model permissions before sending a generation.
+
+**Not supported:** password/TOTP sign-in automation, web-session-only credentials, a ChatGPT web-image bridge, CAPTCHA or verification bypass, and server-stored conversation references. Importing an email/password record does not turn it into a callable Codex authorization. Supply a valid authorization obtained through the account owner's supported sign-in flow; send complete message history rather than `previous_response_id` or item references. The plugin does not promise access to models or features that the account is not entitled to use.
+
+The provider admits at most two simultaneous requests per plugin host, with at most one active request per account. Eligible accounts are selected in least-recently-used order; paused, removed, explicitly invalid, identity-mismatched, expired-without-refresh, and cooling accounts are excluded. Pausing or removing a record prevents new requests but cannot revoke one already sent. The plugin does not automatically replay failed generations, including 401/403/429 responses or interrupted streams. Upstream failures are sanitized; rate-limit cooldowns respect `Retry-After`. Magpie may have its own retry/fallback policy, which must be configured separately.
+
+Before a request, expiring tokens may be refreshed if the **refresh tokens** setting is enabled, even when the background schedule is disabled. Refresh and background maintenance share an inter-process lease, re-read the latest credentials, and persist rotated tokens before using them. Safe, read-only model discovery may retry once after a 401-triggered refresh; generation is never replayed. The OAuth client ID must match the authorization that issued the refresh token. Revoked authorization or an interactive verification requirement needs the account owner's action, not a password retry loop.
+
+Do not run another token-renewing application against the same copied refresh token. A rotation can invalidate the old token stored elsewhere, even though this plugin never edits the other application's files.
+
+Native provider call counters are kept separately in `provider-stats.json` using hashed account identifiers and no prompts, responses, emails, or tokens. They are combined with existing local usage statistics in the dashboard, do not change the account-edit revision, and are best-effort rather than billing records. Removing an account does not immediately erase its old counters; obsolete entries are pruned on a later statistics write. Delete this file separately if you need to erase those usage metadata.
 
 ### Updates and port conflicts
 
@@ -87,7 +108,7 @@ Open **Automatic maintenance** (`自动维护`), enable background maintenance a
 - **Quarantine:** By default, at least three consecutive explicit invalid-grant or account-deactivated responses over a 24-hour observation period are required before automatic local suspension. Counts reset after any other outcome. Automatically quarantined accounts are checked again and restored only after successful identity validation. A manual pause takes ownership and prevents automatic restoration or removal.
 - **Optional removal:** Select removal explicitly and acknowledge the warning. A record must first meet the invalidity threshold and observation period, remain in an automatically owned quarantine for the configured retention period (seven days by default), and receive a fresh explicit invalid response. Removal affects only this registry, is irreversible without a backup, and never deletes the remote account or source pool. Changing the policy or disabling maintenance prevents subsequent removals. Importing replacement credentials clears the old invalidity history; resume the record manually if it remains paused.
 
-The maintenance client uses fixed HTTPS destinations: refresh tokens go only to `auth.openai.com/oauth/token`; access tokens go only to `chatgpt.com` for identity and quota queries. No custom upstream URL, automatic password submission, verification bypass, or account-switching provider is included. Upstream endpoints and token permissions can change; a blocked or unsupported response is reported rather than worked around. Protocol behavior is covered by mocked-response tests, not a guarantee of compatibility with every token type or a live account validation.
+The maintenance client uses fixed HTTPS destinations: refresh tokens go only to `auth.openai.com/oauth/token`; access tokens go only to `chatgpt.com` for identity and quota queries. The native provider additionally sends authorized model discovery and Responses requests to the fixed Codex endpoint. No custom upstream URL, automatic password submission, or verification bypass is included. Upstream endpoints and token permissions can change; a blocked or unsupported response is reported rather than worked around. Protocol behavior is covered by mocked-response tests, not a guarantee of compatibility with every token type or a live account validation.
 
 ## Local storage and security
 
@@ -99,6 +120,7 @@ By default, the plugin stores its data in `.magpie-gptfree` under your home dire
 | `manager.key` | The local key required to decrypt the registry. |
 | `account-audit.jsonl` | A plaintext log of recent actions. |
 | `pool-stats.json` | Optional statistics that the plugin reads but does not modify or encrypt. |
+| `provider-stats.json` | Best-effort native-provider call counters with hashed account identifiers; not encrypted. |
 | `maintenance-settings.json` | Non-secret background-maintenance settings and their revision. |
 | `.maintenance.lock` | A temporary ownership marker preventing overlapping refreshes across service instances. |
 
@@ -121,7 +143,9 @@ npm run bench
 npm pack --dry-run
 ```
 
-To include the optional browser test, make `playwright` and its Chromium browser available to Node and set `TEST_DASHBOARD=1` before running `npm test`. Set `BROWSER_CHANNEL=msedge` to use an installed Edge browser instead. The test opens the entry page in a scripts-only frame and exercises the editor and maintenance settings against a temporary registry. Maintenance tests use synthetic credentials and mocked upstream responses; they do not contact account services.
+To include the optional browser test, make `playwright` and its Chromium browser available to Node and set `TEST_DASHBOARD=1` before running `npm test`. Set `BROWSER_CHANNEL=msedge` to use an installed Edge browser instead. The test opens the entry page in a scripts-only frame and exercises the editor, provider instructions, and maintenance settings against a temporary registry. Provider and maintenance tests use synthetic credentials and mocked upstream responses; they do not contact account services. They verify the plugin contract and transport behavior, not a live Magpie conversation with a real account.
+
+An additional isolated smoke test against the native Magpie Bun host verified provider registration, keyless connection, model discovery, loader options, and a complete request with a mocked upstream. It also verified that a dashboard port conflict does not prevent provider loading. A live account conversation in the Magpie desktop app has not been verified.
 
 `npm run bench` creates temporary datasets of 100 and 1,000 synthetic accounts. It reports median (p50) and 95th-percentile (p95) latency for snapshots, API reads, and bulk updates.
 
@@ -131,4 +155,4 @@ To measure dashboard search and layout, make Playwright and Chromium available t
 
 ## License
 
-GPTFree Account Manager is available under the [MIT License](LICENSE).
+GPTFree Account Pool for Magpie is available under the [MIT License](LICENSE).
