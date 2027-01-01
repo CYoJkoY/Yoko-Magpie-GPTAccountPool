@@ -421,6 +421,7 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   await frame.locator("#preview").filter({ hasText: "有效 2" }).waitFor();
   assert.match(await text("#preview"), /含登录资料 2/);
   await click("#sample summary");
+  await frame.locator("#sampleRows").filter({ hasText: "访问令牌" }).waitFor();
   assert.match(await text("#sampleRows"), /密码.*2FA.*访问令牌/);
   for (const secret of Object.values(credentials)) assert.equal((await text("#sampleRows")).includes(secret), false);
   assert.equal(await frame.locator("#columnChoice").isHidden(), true);
