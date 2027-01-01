@@ -29,7 +29,8 @@ async function fixture(context, settings = {}) {
   await manager.apply({ action: "import", revision: (await manager.snapshot()).revision, group: "normal",
     emails: JSON.stringify([{ email, credentials: { accessToken: token, refreshToken } }]) });
   function worker(extra = {}) {
-    const value = createAccountMaintenance(root, { now: () => time, client: { maintain: async () => { calls++; return { ...outcome }; } }, ...extra });
+    const client = extra.client || { maintain: async () => { calls++; return { ...outcome }; } };
+    const value = createAccountMaintenance(root, { now: () => time, client, quotaClient: client, ...extra });
     workers.push(value);
     return value;
   }
@@ -173,14 +174,15 @@ test("manual quota queries work with maintenance disabled, coalesce requests and
   await item.manager.apply({ action: "import", revision: snapshot.revision, group: "normal", emails:
     JSON.stringify([1, 2, 3].map(index => ({ email: `quota${index}@example.org`, credentials: { accessToken: token } }))) });
   let active = 0, peak = 0, calls = 0;
-  const worker = createAccountMaintenance(item.root, { now: () => initialTime, client: { maintain: async (_, options) => {
+  const client = { maintain: async (_, options) => {
     assert.equal(options.refreshTokens, false);
     calls++;
     peak = Math.max(peak, ++active);
     await delay(40);
     active--;
     return { status: "healthy", imageQuota: 3 };
-  } } });
+  } };
+  const worker = createAccountMaintenance(item.root, { now: () => initialTime, client, quotaClient: client });
   context.after(() => worker.close());
   await worker.run(true);
   assert.equal(calls, 0);
@@ -304,10 +306,11 @@ test("manual quota queries never remove, quarantine, resume accounts or rotate r
       rows[0].meta = { ...rows[0].meta, disabled: true, disabledAt: quarantinedAt };
       return { changed: 1 };
     });
-    const worker = createAccountMaintenance(item.root, { now: () => initialTime, client: { maintain: async (_, options) => {
+    const client = { maintain: async (_, options) => {
       assert.equal(options.refreshTokens, false);
       return outcome;
-    } } });
+    } };
+    const worker = createAccountMaintenance(item.root, { now: () => initialTime, client, quotaClient: client });
     context.after(() => worker.close());
     await worker.checkQuota();
     const row = await item.row();
@@ -667,8 +670,9 @@ test("stale dead-process leases recover and separate registries have independent
 
 test("maintenance API requires the page key and trusted origin and closes pending background work", async context => {
   const item = await fixture(context, { enabled: false });
+  const client = { maintain: async () => ({ status: "healthy", imageQuota: 3 }) };
   const service = await startGuiServer({ port: 0, root: item.root, maintenanceOptions: {
-    client: { maintain: async () => ({ status: "healthy", imageQuota: 3 }) }, now: () => initialTime,
+    client, quotaClient: client, now: () => initialTime,
   } });
   context.after(() => service.close());
   const base = `http://127.0.0.1:${service.port}`;

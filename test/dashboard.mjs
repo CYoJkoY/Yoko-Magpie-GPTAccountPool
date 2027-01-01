@@ -51,7 +51,7 @@ for (const importSession of [false, true]) test(`web-session quota query works i
     assert.ok(url.endsWith("/conversation/init"));
     return Response.json({ limits_progress: [{ feature_name: "image_gen", remaining: 7 }] });
   } });
-  const service = await startGuiServer({ port: 0, root, maintenanceOptions: { client } });
+  const service = await startGuiServer({ port: 0, root, maintenanceOptions: { client, quotaClient: client } });
   const host = createServer((request, response) => {
     response.setHeader("Content-Type", "text/html");
     response.end(`<iframe sandbox="allow-scripts" src="http://127.0.0.1:${service.port}/ui"></iframe>`);
@@ -162,7 +162,8 @@ test("password-only bulk quota has progress, cancellation and encrypted login wi
 test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process.env.TEST_DASHBOARD }, async context => {
   const { chromium } = createRequire(import.meta.url)("playwright");
   const root = await mkdtemp(join(tmpdir(), "gptfree-dashboard-"));
-  const maintenanceOptions = { client: { maintain: async () => ({ status: "healthy", imageQuota: 2 }) } };
+  const client = { maintain: async () => ({ status: "healthy", imageQuota: 2 }) };
+  const maintenanceOptions = { client, quotaClient: client };
   let authWrites = 0, modelRequests = 0;
   const hooks = createPoolProvider(root, { fetcher: async url => {
     if (!new URL(url).pathname.endsWith("/models")) throw new Error("Unexpected external request blocked");

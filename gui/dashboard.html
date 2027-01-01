@@ -162,7 +162,7 @@ demo@example.org----备用----设计----待核对
   <dialog id="maintenanceModal" aria-labelledby="maintenanceTitle" aria-describedby="maintenanceIntro">
     <h2 id="maintenanceTitle">生图额度与自动维护</h2>
     <p id="maintenanceIntro" class="dialogIntro">关闭管理页后仍可运行，但 Magpie 或独立服务必须保持运行。启用后，访问令牌仅发送至 chatgpt.com；刷新令牌仅发送至 auth.openai.com。不会自动输入密码、验证码或绕过登录验证。</p>
-    <div class="quotaNotice"><strong>额度查询无需启用自动维护</strong><p>“仅查额度”使用已有访问令牌或网页会话，不调用 OAuth 续期、不清理或恢复账号。会话仅发送至 chatgpt.com，查询得到的临时令牌不落盘。官方未上报或拒绝访问时会保留原因，不会显示成 0 次。Codex / API 可用量不能换算为 ChatGPT 生图次数。</p></div>
+    <div class="quotaNotice"><strong>额度查询无需启用自动维护</strong><p>“仅查已有会话”使用已有访问令牌或网页会话，不尝试密码、不调用 OAuth 续期、不清理或恢复账号。已有访问令牌使用与批量登录相同的查询通道，首次使用需 Python 3.10 及隔离网络依赖。会话仅发送至 chatgpt.com，查询得到的临时令牌不落盘。官方未上报或拒绝访问时会保留原因，不会显示成 0 次。Codex / API 可用量不能换算为 ChatGPT 生图次数。</p></div>
     <div class="quotaNotice"><strong>批量登录查询，无需 Codex OAuth</strong><p>点击下方“批量登录并查额度”，使用已保存的密码和两步验证尝试官方登录；成功后可直接查额度，无需逐个导入网页会话。首次运行会准备隔离的 Python 环境及网络依赖，需要系统已安装 Python 3.10 或更高版本。遵循已配置的环境变量和 Windows 系统代理，不扫描端口；凭据只发送至官方 HTTPS 接口，不关闭证书校验。验证码、邮件验证和风控需在官网处理，不会自动绕过或反复尝试密码。成功取得的网页令牌会单独加密保存，不改变 Codex 授权，也不清理账号。</p><button type="button" id="maintenanceImportSession">改用手动导入网页会话</button></div>
     <p id="maintenanceStatus" role="status">正在读取设置…</p>
     <section id="maintenanceTelemetry" class="dialogStack" aria-label="维护任务概览" hidden>

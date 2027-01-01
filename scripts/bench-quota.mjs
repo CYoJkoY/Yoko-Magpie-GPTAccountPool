@@ -16,12 +16,13 @@ for (const mode of ["serial-maintenance", "manual-quota"]) {
     const manager = createManager(root);
     await manager.apply({ action: "import", revision: (await manager.snapshot()).revision, group: "normal", emails:
       JSON.stringify(Array.from({ length: count }, (_, index) => ({ email: `quota-${index}@example.invalid`, credentials: { accessToken: "bench-access" } }))) });
-    worker = createAccountMaintenance(root, { client: { maintain: async () => {
+    const client = { maintain: async () => {
       peak = Math.max(peak, ++active);
       await delay(latencyMs);
       active--;
       return { status: "healthy", imageQuota: 3 };
-    } } });
+    } };
+    worker = createAccountMaintenance(root, { client, quotaClient: client });
     await worker.saveSettings({ revision: (await worker.status()).revision, settings: { enabled: mode === "serial-maintenance", refreshTokens: false, invalidPolicy: "keep" } });
     const started = performance.now();
     if (mode === "manual-quota") await worker.checkQuota();
