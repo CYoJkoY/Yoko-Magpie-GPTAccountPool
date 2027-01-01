@@ -39,7 +39,7 @@ const levels = { good: "良好", watch: "关注", risk: "风险", critical: "异
 const groups = { normal: "常用组", burner: "备用组" };
 const labels = { import: "批量导入", sync: "本机同步", meta: "编辑标签与备注", tags: "批量标签", group: "调整分组", pause: "暂停管理", resume: "恢复管理", remove: "移除记录", audit: "操作记录" };
 const authLabels = { "address-only": "仅邮箱", stored: "资料已保存 · 未校验", "login-required": "资料已保存 · 待登录", unverified: "令牌已保存 · 未校验", expired: "令牌已过期" };
-const fieldLabels = { password: "密码", totp: "2FA", accessToken: "访问令牌", refreshToken: "刷新令牌", idToken: "ID 令牌", sessionToken: "会话令牌", mailUrl: "邮箱链接", accountId: "账号 ID", expiresAt: "过期时间" };
+const fieldLabels = { password: "密码", totp: "2FA", accessToken: "访问令牌", refreshToken: "刷新令牌", idToken: "ID 令牌", sessionToken: "会话令牌", mailUrl: "邮箱链接", accountId: "账号 ID", expiresAt: "过期时间", webAccessToken: "网页访问令牌", webExpiresAt: "网页会话过期时间", webAccountId: "网页账号 ID" };
 const quotaLabels = { stale: "数据过期", error: "检查异常", blocked: "限流或冷却", unchecked: "未检查", paused: "已暂停" };
 const needsReview = row => row.quotaState === "stale" || row.quotaState === "error";
 const hasQuota = row => row.quotaState === "available" || row.quotaState === "limited";
@@ -182,7 +182,7 @@ function renderRow(row) {
     quota.append(element("small", quotaIssues[row.maintenance.quotaIssue] || "生图余额未知，不代表余额为零"));
   } else if (!hasQuota(row)) {
     const fields = row.auth?.fields || [];
-    const method = fields.includes("sessionToken") ? "session" : fields.includes("accessToken") ? "token" : "missing";
+    const method = fields.includes("sessionToken") || fields.includes("webAccessToken") ? "session" : fields.includes("accessToken") ? "token" : "missing";
     quota.append(element("small", quotaAccessLabels[method]));
   }
   if (row.quotaCheckedAt) quota.append(element("small", date(row.quotaCheckedAt)));
@@ -591,6 +591,7 @@ function resetEditor() {
   byId("replaceFile").hidden = true;
   byId("skipInvalid").checked = byId("formats").open = byId("confirm").disabled = false;
   byId("updateCredentials").checked = false;
+  byId("webSessionHelp").open = false;
   for (const field of byId("editor").querySelectorAll("input, textarea")) field.value = "";
   byId("target").selectedIndex = 0;
   byId("tagMode").selectedIndex = 0;
@@ -633,6 +634,22 @@ function openDialog(kind, rows = []) {
   if (kind === "import") previewImport();
   modal.showModal();
   if (kind === "import") byId("emails").focus();
+}
+function openWebSessionImport() {
+  byId("maintenanceModal").close();
+  openDialog("import");
+  byId("title").textContent = "导入 ChatGPT 网页登录会话";
+  byId("intro").textContent = "无需 Codex OAuth。先在官网登录目标账号，再导入该账号的会话 JSON。会按邮箱更新网页凭据，保留已有密码、2FA 和 Codex 令牌。";
+  byId("updateCredentials").checked = true;
+  byId("webSessionHelp").open = true;
+}
+byId("webSessionImport").onclick = openWebSessionImport;
+byId("maintenanceImportSession").onclick = openWebSessionImport;
+for (const [id, url] of [["openChatGPT", "https://chatgpt.com/"], ["openChatGPTSession", "https://chatgpt.com/api/auth/session"]]) {
+  byId(id).onclick = () => {
+    if (window.parent !== window) window.parent.postMessage({ magpie: 1, method: "url.open", params: { url } }, "*");
+    else window.open(url, "_blank", "noopener,noreferrer");
+  };
 }
 byId("confirm").onclick = async () => {
   if (busy || action === "audit") return;

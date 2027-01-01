@@ -6,6 +6,57 @@ import { createMaintenanceClient } from "../lib/maintenance-client.mjs";
 const account = { email: "quota@example.invalid", credentials: { accessToken: "test-access", accountId: "synthetic-workspace" } };
 const payload = (remaining, reset_after) => ({ limits_progress: [{ feature_name: "image_gen", remaining, reset_after }] });
 
+test("isolated web access credentials can query quota without acquiring or refreshing Codex authorization", async () => {
+  const requests = [];
+  const credentials = { webAccessToken: "synthetic-web-access", webExpiresAt: "2099-01-01T00:00:00Z", webAccountId: "synthetic-web-account" };
+  const client = createMaintenanceClient({ fetcher: async (url, init) => {
+    requests.push(url);
+    assert.equal(init.headers.Authorization, "Bearer synthetic-web-access");
+    if (url.endsWith("/me")) return Response.json({ email: account.email });
+    assert.ok(url.endsWith("/conversation/init"));
+    assert.equal(init.headers["ChatGPT-Account-Id"], credentials.webAccountId);
+    return Response.json(payload(7));
+  } });
+  const result = await client.maintain({ email: account.email, credentials }, { refreshTokens: true,
+    onRefresh: async () => assert.fail("Web credentials cannot become Codex authorization") });
+  assert.equal(result.status, "healthy");
+  assert.equal(result.imageQuota, 7);
+  assert.equal(requests.length, 2);
+  assert.equal(credentials.accessToken, undefined);
+  assert.equal(credentials.refreshToken, undefined);
+});
+
+test("isolated web credentials reject expired or mismatched identities without issuing quota or OAuth requests", async () => {
+  for (const expired of [false, true]) {
+    let requests = 0;
+    const client = createMaintenanceClient({ now: () => Date.parse("2027-01-01T12:00:00Z"), fetcher: async url => {
+      requests++;
+      assert.ok(url.endsWith("/me"));
+      return Response.json({ email: "other@example.invalid" });
+    } });
+    const result = await client.maintain({ email: account.email, credentials: { webAccessToken: "synthetic-web-access",
+      ...(expired ? { webExpiresAt: "2027-01-01T11:00:00Z" } : {}) } }, { refreshTokens: true });
+    assert.equal(result.status, expired ? "reauth-required" : "identity-mismatch");
+    assert.equal(requests, expired ? 0 : 1);
+    assert.equal(result.imageQuota, undefined);
+  }
+});
+
+test("quota-only checks prefer the web token even when a valid Codex token is also stored", async () => {
+  const credentials = { accessToken: "synthetic-codex", refreshToken: "synthetic-refresh",
+    webAccessToken: "synthetic-web", sessionToken: "synthetic-cookie" };
+  const client = createMaintenanceClient({ fetcher: async (url, init) => {
+    assert.equal(init.headers.Authorization, "Bearer synthetic-web");
+    if (url.endsWith("/me")) return Response.json({ email: account.email });
+    assert.ok(url.endsWith("/conversation/init"));
+    return Response.json(payload(5));
+  } });
+  const result = await client.maintain({ email: account.email, credentials }, { quotaOnly: true,
+    refreshTokens: true, onRefresh: async () => assert.fail("Quota-only checks must not rotate credentials") });
+  assert.equal(result.imageQuota, 5);
+  assert.equal(result.credentialSource, "web");
+});
+
 test("a matching web-session identity queries quota without OAuth or the separate identity endpoint", async () => {
   const requests = [];
   const client = createMaintenanceClient({ fetcher: async (url, init) => {

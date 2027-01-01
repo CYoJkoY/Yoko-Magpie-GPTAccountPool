@@ -36,16 +36,17 @@ async function assertDialogLayout(frame, selector, compact) {
   }
 }
 
-test("web-session quota query works in the dashboard without Codex OAuth authorization", { skip: !process.env.TEST_DASHBOARD }, async context => {
+for (const importSession of [false, true]) test(`web-session quota query works in the dashboard without Codex OAuth authorization (${importSession ? "official JSON import" : "cookie"})`, { skip: !process.env.TEST_DASHBOARD }, async context => {
   const { chromium } = createRequire(import.meta.url)("playwright");
   const root = await mkdtemp(join(tmpdir(), "gptfree-web-quota-"));
   const email = "web-quota@example.org";
   const sessionToken = "test-web-session";
   const manager = createManager(root);
   await manager.apply({ action: "import", revision: (await manager.snapshot()).revision, group: "normal",
-    emails: JSON.stringify([{ email, credentials: { sessionToken } }]) });
+    emails: JSON.stringify([{ email, credentials: importSession ? { password: "synthetic-password" } : { sessionToken } }]) });
   const client = createMaintenanceClient({ fetcher: async url => {
     if (url.endsWith("/api/auth/session")) return Response.json({ accessToken: "test-web-access", user: { email } });
+    if (url.endsWith("/me")) return Response.json({ email });
     assert.ok(url.endsWith("/conversation/init"));
     return Response.json({ limits_progress: [{ feature_name: "image_gen", remaining: 7 }] });
   } });
@@ -68,6 +69,18 @@ test("web-session quota query works in the dashboard without Codex OAuth authori
   await page.goto(`http://127.0.0.1:${host.address().port}`);
   const frame = page.frameLocator("iframe");
   await frame.locator("#list article").waitFor();
+  if (importSession) {
+    await frame.locator("#quotaCheck").click();
+    await frame.locator("#maintenanceQuota:enabled").waitFor();
+    await frame.locator("#maintenanceImportSession").click();
+    await frame.locator("#modal[open]").waitFor();
+    assert.equal(await frame.locator("#maintenanceModal").evaluate(dialog => dialog.open), false);
+    assert.equal(await frame.locator("#updateCredentials").isChecked(), true);
+    assert.equal(await frame.locator("#webSessionHelp").evaluate(details => details.open), true);
+    await frame.locator("#emails").fill(JSON.stringify({ user: { email }, accessToken: "test-imported-web-access", expires: "2099-01-01T00:00:00Z" }));
+    await frame.locator("#confirm").click();
+    await frame.locator("#modal").waitFor({ state: "hidden" });
+  }
   assert.match(await frame.locator("#list").textContent(), /可使用已保存的 ChatGPT 网页会话查询，无需 Codex OAuth 授权/);
   assert.doesNotMatch(await frame.locator("#list").textContent(), /缺少官方授权，尚无法查询余额/);
   await frame.locator("#quotaCheck").click();
@@ -80,7 +93,11 @@ test("web-session quota query works in the dashboard without Codex OAuth authori
   assert.match(await frame.locator("#list").textContent(), /待 Codex OAuth 授权/);
   assert.doesNotMatch(await frame.locator("#list").textContent(), /缺少官方授权，尚无法查询余额/);
   assert.equal((await readVault(root)).rows[0].credentials.accessToken, undefined);
-  assert.equal((await readVault(root)).rows[0].credentials.sessionToken, sessionToken);
+  const stored = (await readVault(root)).rows[0].credentials;
+  if (importSession) {
+    assert.equal(stored.webAccessToken, "test-imported-web-access");
+    assert.equal(stored.password, "synthetic-password");
+  } else assert.equal(stored.sessionToken, sessionToken);
 });
 
 test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process.env.TEST_DASHBOARD }, async context => {
