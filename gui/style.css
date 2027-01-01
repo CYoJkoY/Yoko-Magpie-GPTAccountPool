@@ -207,6 +207,12 @@ dialog label:has(> input[type=checkbox]) input { flex: 0 0 16px; width: 16px; mi
   button:enabled:active { transform: none; }
 }
 .providerSteps { padding-left: 1.5rem; line-height: 1.8; }
+.providerHelp { margin-top: 1rem; }
 .providerSteps li + li { margin-top: .65rem; }
 #providerModal { max-width: min(38rem, calc(100vw - 2rem)); }
 #providerModal code { overflow-wrap: anywhere; }
+#providerModal .actions { flex-wrap: wrap; }
+@media (max-width: 640px) {
+  #connectProvider { flex: 1 0 100%; order: -1; }
+  #reloadProvider, #closeProvider { flex: 1; }
+}

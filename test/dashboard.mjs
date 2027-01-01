@@ -9,12 +9,22 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { startGuiServer } from "../lib/gui-service.mjs";
 import { readVault } from "../lib/pool-vault.mjs";
+import { createPoolProvider } from "../lib/pool-provider.mjs";
+import { createPoolConnection } from "../lib/pool-connection.mjs";
 
 test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process.env.TEST_DASHBOARD }, async context => {
   const { chromium } = createRequire(import.meta.url)("playwright");
   const root = await mkdtemp(join(tmpdir(), "gptfree-dashboard-"));
   const maintenanceOptions = { client: { maintain: async () => ({ status: "healthy", imageQuota: 2 }) } };
-  let service = await startGuiServer({ port: 0, root, maintenanceOptions });
+  let authWrites = 0, modelRequests = 0;
+  const hooks = createPoolProvider(root, { fetcher: async url => {
+    if (!new URL(url).pathname.endsWith("/models")) throw new Error("Unexpected external request blocked");
+    modelRequests++;
+    return Response.json({ models: [{ slug: "synthetic-codex", supported_in_api: false, visibility: "list", context_window: 128000, input_modalities: ["text"] }] });
+  } });
+  const poolConnection = createPoolConnection(root, { hooks, retryDelays: [] });
+  poolConnection.attach({ client: { auth: { set: async () => { authWrites++; } } } });
+  let service = await startGuiServer({ port: 0, root, maintenanceOptions, poolConnection });
   const entry = await readFile(new URL("../gui/entry.html", import.meta.url));
   const script = await readFile(new URL("../gui/entry.js", import.meta.url));
   const host = createServer((request, response) => {
@@ -39,6 +49,7 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
     await browser?.close();
     host.close();
     await service.close();
+    poolConnection.close();
     await rm(root, { recursive: true, force: true });
   });
   host.listen(0, "127.0.0.1");
@@ -77,9 +88,14 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   await save();
   await frame.getByText("sy***@example.org").waitFor();
   await click("#providerHelp");
+  await frame.locator("#providerStatus").filter({ hasText: "没有具备调用授权" }).waitFor();
+  assert.equal(await frame.locator("#connectProvider").isDisabled(), true);
   await frame.locator("#providerModal[open]").waitFor();
   if (process.env.DASHBOARD_SCREENSHOT) await page.screenshot({ path: process.env.DASHBOARD_SCREENSHOT });
+  assert.equal(await frame.locator(".providerHelp").evaluate(element => element.open), false);
+  await click(".providerHelp summary");
   assert.match(await text("#providerModal"), /gptfree-manager-pool/);
+  await click(".providerHelp summary");
   for (const scheme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme: scheme });
     for (const width of [320, 390, 840, 1220]) {
@@ -140,7 +156,7 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   await click("#list article:first-child .edit");
   await frame.locator("#note").fill("unsaved draft");
   await service.close();
-  service = await startGuiServer({ port: service.port, root, maintenanceOptions });
+  service = await startGuiServer({ port: service.port, root, maintenanceOptions, poolConnection });
   await click("#confirm");
   await frame.locator("#error").filter({ hasText: /未提交/ }).waitFor();
   assert.equal(await frame.locator("#note").inputValue(), "unsaved draft");
@@ -152,7 +168,7 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   assert.match(await text("#list"), /preserved/);
   assert.doesNotMatch(await text("#list"), /unsaved draft/);
   await service.close();
-  service = await startGuiServer({ port: service.port, root, maintenanceOptions });
+  service = await startGuiServer({ port: service.port, root, maintenanceOptions, poolConnection });
   const reconnected = page.waitForResponse(response => response.url().endsWith("/api/accounts") && response.ok());
   await click("#refresh");
   await reconnected;
@@ -259,6 +275,26 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   assert.match(await text("#list"), /令牌已保存 · 未校验/);
   assert.match(payload, /12月批次/);
   assert.equal(await frame.locator("#list article").count(), 6);
+  assert.equal((await poolConnection.status()).accounts.eligible, 1, JSON.stringify((await poolConnection.status()).accounts));
+  assert.ok(authWrites > 0);
+  assert.equal(modelRequests, 0);
+  await click("#providerHelp");
+  await frame.locator("#providerStatus").filter({ hasText: "本地供应商连接已同步" }).waitFor();
+  assert.equal(await frame.locator("#connectProvider").isEnabled(), true);
+  await click("#connectProvider");
+  await frame.locator("#providerCheck").filter({ hasText: "模型发现成功" }).waitFor();
+  assert.equal(modelRequests, 1);
+  await click("#connectProvider");
+  await frame.locator("#providerCheck").filter({ hasText: "模型发现成功" }).waitFor();
+  assert.equal(modelRequests, 2);
+  for (const width of [320, 950]) {
+    await page.locator("iframe").evaluate((element, value) => { element.style.width = `${value}px`; }, width);
+    await frame.locator("#providerTitle").scrollIntoViewIfNeeded();
+    assert.ok(await frame.locator("#providerModal").evaluate(element => element.scrollWidth <= element.clientWidth));
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  if (process.env.QA_PROVIDER_SCREENSHOT) await page.screenshot({ path: process.env.QA_PROVIDER_SCREENSHOT });
+  await click("#closeProvider");
   await frame.locator("#search").fill("12月批次");
   assert.equal(await frame.locator("#list article").count(), 2);
   await frame.locator("#search").fill("");

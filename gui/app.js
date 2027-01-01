@@ -1,5 +1,6 @@
 import { credentialSummary, decodeFile, firstColumn, maskedEmail, maxBytes, parseBatch } from "./import-format.mjs";
 import { maintenanceLabels, setupMaintenance } from "./maintenance-ui.js";
+import { providerLabels, setupProvider } from "./provider-ui.js";
 
 const byId = id => document.getElementById(id);
 const searchIndex = new WeakMap();
@@ -157,6 +158,7 @@ function renderRow(row) {
   const auth = element("small", authLabels[row.auth?.state || "address-only"]);
   auth.title = row.auth?.fields.map(name => fieldLabels[name]).join(" · ") || "未保存登录资料";
   identity.append(auth);
+  identity.append(element("small", providerLabels[row.provider?.state] || "供应商：待检查"));
   if (row.maintenance) {
     const state = element("small", `${maintenanceLabels[row.maintenance.status]}${row.maintenance.quarantinedAt ? " · 已隔离" : ""}`);
     state.title = `最近检查 ${date(row.maintenance.checkedAt)} · 下次最早检查 ${date(row.maintenance.nextCheckAt)}`;
@@ -639,7 +641,9 @@ byId("confirm").onclick = async () => {
     const result = await api("actions", data);
     modal.close();
     if (action === "import" || action === "sync") clearFilters();
-    message("notice", `${labels[action]}：变更 ${result.changed} 项${result.updated ? `（更新登录资料 ${result.updated} 项）` : ""}${result.skipped ? `，跳过重复项 ${result.skipped} 条` : ""}${invalid ? `，跳过错误 ${invalid} 条` : ""}。${result.warning || ""}`);
+    const providerNotice = result.provider?.state === "synced" ? "供应商连接已同步，请检查模型权限。" :
+      result.provider?.state === "empty" ? "没有具备调用授权的启用账号，请查看「接入供应商」。" : "";
+    message("notice", `${labels[action]}：变更 ${result.changed} 项${result.updated ? `（更新登录资料 ${result.updated} 项）` : ""}${result.skipped ? `，跳过重复项 ${result.skipped} 条` : ""}${invalid ? `，跳过错误 ${invalid} 条` : ""}。${providerNotice}${result.warning || ""}`);
     await load();
   } catch (error) {
     message("error", error.message);
@@ -686,6 +690,5 @@ for (const [name, kind] of Object.entries({ batchTags: "tags", move: "group", pa
   byId(name).onclick = () => openDialog(kind, visible.filter(row => selected.has(row.id) && (kind === "pause" ? !row.meta.disabled : kind === "resume" ? row.meta.disabled : true)));
 }
 setupMaintenance({ api, refresh: () => load(true) });
-byId("providerHelp").onclick = () => byId("providerModal").showModal();
-byId("closeProvider").onclick = () => byId("providerModal").close();
+setupProvider({ api });
 load();

@@ -1,6 +1,6 @@
 {
   "name": "magpie-gptfree-manager",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "description": "Magpie GPTFree 账号池与供应商：加密管理、授权维护、模型发现与 Responses 流式调用。",
   "type": "module",
   "main": "./index.mjs",
@@ -9,8 +9,8 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node index.mjs",
-    "check": "node --check index.mjs && node --check gui/entry.js && node --check gui/app.js && node --check gui/maintenance-ui.js && node --check lib/account-maintenance.mjs && node --check lib/maintenance-client.mjs && node --check lib/account-lease.mjs && node --check lib/pool-runtime.mjs && node --check lib/pool-provider.mjs && node --check lib/response-protocol.mjs && node --check lib/provider-config.mjs && node --check lib/provider-stats.mjs && node --check lib/account-credentials.mjs && node --check lib/import-format.mjs && node --check lib/gui-service.mjs && node --check lib/service-lifecycle.mjs",
-    "test": "node --test test/manager.test.mjs test/service.test.mjs test/lifecycle.test.mjs test/maintenance.test.mjs test/provider.test.mjs test/dashboard.mjs",
+    "check": "node --check index.mjs && node --check gui/entry.js && node --check gui/app.js && node --check gui/maintenance-ui.js && node --check gui/provider-ui.js && node --check lib/pool-connection.mjs && node --check lib/account-maintenance.mjs && node --check lib/maintenance-client.mjs && node --check lib/account-lease.mjs && node --check lib/pool-runtime.mjs && node --check lib/pool-provider.mjs && node --check lib/response-protocol.mjs && node --check lib/provider-config.mjs && node --check lib/provider-stats.mjs && node --check lib/account-credentials.mjs && node --check lib/import-format.mjs && node --check lib/gui-service.mjs && node --check lib/service-lifecycle.mjs",
+    "test": "node --test test/manager.test.mjs test/service.test.mjs test/lifecycle.test.mjs test/maintenance.test.mjs test/provider.test.mjs test/connection.test.mjs test/native-provider.test.mjs test/dashboard.mjs",
     "bench": "node scripts/benchmark.mjs",
     "bench:dashboard": "node scripts/bench-dashboard.mjs"
   },
