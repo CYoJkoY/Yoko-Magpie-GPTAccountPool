@@ -7,6 +7,7 @@ GPTFree Account Pool combines an encrypted account dashboard with a native Magpi
 - Fixed the login blocker behind password-only accounts: normal login pages can load background security scripts. Script URLs, script contents, styles, templates and comments no longer count as visible verification challenges.
 - Actual visible challenge pages, `Cf-Mitigated: challenge` responses and official security errors still stop login. No challenge solver or verification bypass is included.
 - A previously failing password-only account completed the real login flow, securely saved its web session and returned **25 remaining images**. No Codex OAuth authorization or image-generation request was needed.
+- Full real-vault acceptance now returns numeric quotas for **45/100 accounts** (previously 1/100): **44 of the previously failing 99** are fixed. Four more accounts have working sessions but no numeric image limit in the response; 51 still cannot complete login. This is not a claim that all 99 accounts are fixed.
 - Regression coverage exercises ordinary password/TOTP login with passive scripts and verifies that actual challenge responses stop before password submission. [Real-account acceptance results and limits](docs/upstream-bulk-quota.md#验证方法).
 
 ## 1.13.1 — route existing-token queries through the upstream transport
