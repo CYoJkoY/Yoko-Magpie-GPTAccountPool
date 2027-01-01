@@ -1,6 +1,7 @@
 import { credentialSummary, decodeFile, firstColumn, maskedEmail, maxBytes, parseBatch } from "./import-format.mjs";
 import { maintenanceLabels, setupMaintenance } from "./maintenance-ui.js";
 import { providerLabels, setupProvider } from "./provider-ui.js";
+import { setupAuthorization } from "./authorization-ui.js";
 
 const byId = id => document.getElementById(id);
 const searchIndex = new WeakMap();
@@ -47,6 +48,7 @@ const category = row => Object.hasOwn(categories, row.health.level) ? row.health
 const pageSize = 25;
 const selected = new Set();
 const modal = byId("modal");
+const hasDialog = () => Boolean(document.querySelector("dialog[open]"));
 const pageKey = document.querySelector('meta[name="page-key"]').content;
 let snapshot = { accounts: [] };
 let sortCache;
@@ -250,6 +252,8 @@ function clearFilters() {
 }
 function display(next) {
   snapshot = next;
+  const ready = next.accounts.filter(row => row.provider?.state === "eligible").length;
+  byId("poolReadiness").textContent = next.accounts.length ? `已登记 ${next.accounts.length} 个账号 · ${ready} 个具备本地调用条件。${ready ? "请在供应商状态中验证模型。" : "选择下方官方授权，或为已暂停账号恢复调用。"}` : "还没有账号。点击右侧按钮完成官方授权，账号会自动加入加密号池。";
   recentRows.clear();
   const tags = new Set(snapshot.accounts.flatMap(row => row.meta.tags));
   const current = byId("tag").value;
@@ -263,7 +267,7 @@ function display(next) {
   byId("time").textContent = `本地管理库 · ${date(Date.now())} 刷新`;
 }
 function canRefresh() {
-  return byId("auto").checked && !document.hidden && !modal.open && !byId("maintenanceModal").open && !selected.size && !loading && !busy && !expired &&
+  return byId("auto").checked && !document.hidden && !hasDialog() && !selected.size && !loading && !busy && !expired &&
     snapshot.snapshotId && !byId("list").contains(document.activeElement);
 }
 async function autoRefresh() {
@@ -298,7 +302,7 @@ function connected() {
 }
 function connectionFailure(error) {
   if (expired) {
-    if (!modal.open && !byId("maintenanceModal").open && !busy && !selected.size && !loading && (snapshot.snapshotId || retryRead)) return location.reload();
+    if (!hasDialog() && !busy && !selected.size && !loading && (snapshot.snapshotId || retryRead)) return location.reload();
     return message("connection", error.message);
   }
   if (!(error instanceof ConnectionError)) {
@@ -317,7 +321,7 @@ async function keepAlive() {
   try {
     await api("ping");
     connected();
-    if (retryRead && !modal.open && !byId("maintenanceModal").open && !loading && !busy) await load();
+    if (retryRead && !hasDialog() && !loading && !busy) await load();
   } catch (error) {
     connectionFailure(error);
   } finally {
@@ -343,20 +347,17 @@ async function load(checkChanges = false) {
     byId("summary").inert = byId("panel").inert = false;
   } catch (error) {
     stopAutoRefresh();
-    if (expired && snapshot.snapshotId && !modal.open && !byId("maintenanceModal").open && !busy) return location.reload();
-    byId("overview").hidden = true;
-    snapshot = { accounts: [] };
-    recentRows.clear();
-    byId("tag").replaceChildren(new Option("全部标签", ""));
-    byId("summary").replaceChildren();
-    render();
+    if (expired && snapshot.snapshotId && !hasDialog() && !busy) return location.reload();
+    if (!snapshot.snapshotId) {
+      byId("overview").hidden = true;
+      byId("emptyTitle").textContent = "无法读取账号";
+      byId("emptyText").textContent = "请检查本地服务和数据目录后刷新。";
+    }
     message("warning", error.message + " 点击刷新重试。");
     retryRead = error instanceof ConnectionError;
     if (retryRead) connectionFailure(error);
     else scheduleHeartbeat();
-    byId("time").textContent = "刷新失败";
-    byId("emptyTitle").textContent = "无法读取账号";
-    byId("emptyText").textContent = "请检查本地服务和数据目录后刷新。";
+    byId("time").textContent = snapshot.snapshotId ? "刷新失败 · 显示上次结果，暂不可编辑" : "刷新失败";
   } finally {
     loading = false;
     byId("refresh").disabled = false;
@@ -642,7 +643,7 @@ byId("confirm").onclick = async () => {
     modal.close();
     if (action === "import" || action === "sync") clearFilters();
     const providerNotice = result.provider?.state === "synced" ? "供应商连接已同步，请检查模型权限。" :
-      result.provider?.state === "empty" ? "没有具备调用授权的启用账号，请查看「接入供应商」。" : "";
+      result.provider?.state === "empty" ? "没有具备调用授权的启用账号，请点击「添加 / 重新授权账号」。" : "";
     message("notice", `${labels[action]}：变更 ${result.changed} 项${result.updated ? `（更新登录资料 ${result.updated} 项）` : ""}${result.skipped ? `，跳过重复项 ${result.skipped} 条` : ""}${invalid ? `，跳过错误 ${invalid} 条` : ""}。${providerNotice}${result.warning || ""}`);
     await load();
   } catch (error) {
@@ -691,4 +692,5 @@ for (const [name, kind] of Object.entries({ batchTags: "tags", move: "group", pa
 }
 setupMaintenance({ api, refresh: () => load(true) });
 setupProvider({ api });
+setupAuthorization({ api, reload: () => load(), notice: text => message("notice", text) });
 load();

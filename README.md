@@ -10,7 +10,17 @@ Open **Plugins > Discover** in Magpie, paste the repository URL below, and insta
 https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool
 ```
 
-Open the GPTFree account management page in Magpie to get started. The plugin interface is currently in Chinese.
+Open the GPTFree account management page in Magpie to get started. The plugin interface is currently in Chinese. The installed-plugin card, sidebar page, and native provider each declare their own icon in the format Magpie expects. Both SVG and PNG assets are included.
+
+### Start from the management page
+
+1. Choose **Add / reauthorize account**, then **Get official device code** (button names are translated here from the Chinese interface). The page displays the code and opens only `https://auth.openai.com/codex/device` when you click **Open official authorization page**. In Magpie, opening the browser uses the host's external-link bridge; no popup permission is required. If the browser does not open, type that exact address into your browser manually.
+2. Complete authorization in the official browser page. Keep the management page open. It polls only its local authorization status; the existing OAuth flow performs the token exchange and encrypted save. No tokens or passwords are returned to the management page. Closing the dialog does not cancel the attempt: reopen it from the same page to check the result, or explicitly cancel it. Complete or cancel the attempt before reloading the entire page or updating the plugin.
+3. The list refreshes automatically after successful authorization and requests native provider synchronization. Use **Provider status** to check the model catalog, then select a returned model in Magpie. Authorization preserves manually paused accounts; resume those records yourself when appropriate.
+
+The readiness banner distinguishes stored records from accounts that meet local calling requirements. Importing email/password records alone does not create Codex authorization. The provider still needs a successful upstream model check; a local eligible count is not a guarantee of service availability. A transient list-read failure preserves the last visible results as read-only until a successful refresh instead of replacing them with an empty pool.
+
+Management-page authorization is owned by the page that started it. Another page cannot read its device code or cancel it; it must wait for the active attempt to finish. Service shutdown cancels pending attempts. This is separate from the native sign-in flow below; avoid starting both at once.
 
 ### Connect the pool as a provider
 
@@ -138,7 +148,7 @@ The local API masks email addresses, checks request origins, and limits request 
 
 ### If a file cannot be read
 
-- **Registry (8 MiB) or source pool (32 MiB):** Check the file size and matching key. If the registry cannot be read, the dashboard clears the previous list and disables edits until you refresh successfully. A failed sync leaves the registry unchanged.
+- **Registry (8 MiB) or source pool (32 MiB):** Check the file size and matching key. If the registry cannot be read, the dashboard retains the previous list as read-only (or shows an error on first load) until you refresh successfully. A failed sync leaves the registry unchanged.
 - **Statistics (8 MiB):** The dashboard still shows your records. If only some entries are invalid, it shows the remaining statistics. Repair the file and refresh to update the figures.
 - **Audit log (256 KiB):** If a save succeeds but logging fails, the dashboard warns you. Do not repeat the action. Check directory permissions and archive an oversized log before the next edit.
 

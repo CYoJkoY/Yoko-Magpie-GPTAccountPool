@@ -19,6 +19,17 @@
   background: var(--bg);
   color: var(--text);
 }
+.onboarding { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); margin-bottom: 20px; }
+.onboarding h2 { margin: 0 0 8px; font-size: 17px; }
+.onboarding p { margin: 6px 0 0; line-height: 1.6; }
+.onboarding > button { flex-shrink: 0; }
+.deviceInstructions { padding: 12px; border: 1px solid var(--line); border-radius: 8px; line-height: 1.8; font-weight: 600; user-select: text; }
+.deviceInstructions:empty { display: none; }
+#authorizationModal .actions { flex-wrap: wrap; }
+#authorizationModal p, #authorizationModal code { overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .onboarding { flex-direction: column; align-items: stretch; padding: 16px; }
+}
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #121918;

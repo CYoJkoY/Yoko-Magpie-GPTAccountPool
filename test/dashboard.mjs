@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { startGuiServer } from "../lib/gui-service.mjs";
+import { createDeviceOAuth } from "../lib/device-oauth.mjs";
 import { readVault } from "../lib/pool-vault.mjs";
 import { createPoolProvider } from "../lib/pool-provider.mjs";
 import { createPoolConnection } from "../lib/pool-connection.mjs";
@@ -336,5 +337,105 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   assert.equal((await disabledSettings).status(), 200);
   await frame.locator("#maintenanceFields:enabled").waitFor();
   await click("#maintenanceClose");
+  assert.deepEqual(errors, []);
+});
+
+test("management-page onboarding, official browser bridge and read-error recovery work in a scripts-only frame", {
+  skip: !process.env.TEST_DASHBOARD, timeout: 30000,
+}, async context => {
+  const { chromium } = createRequire(import.meta.url)("playwright");
+  const root = await mkdtemp(join(tmpdir(), "gptfree-auth-dashboard-"));
+  let release;
+  let failed = false;
+  let aborts = 0;
+  let syncs = 0;
+  const oauth = createDeviceOAuth(root, {
+    sleep: async (_milliseconds, _value, { signal }) => new Promise((resolve, reject) => {
+      const cancel = () => { aborts++; reject(signal.reason); };
+      signal.addEventListener("abort", cancel, { once: true });
+      release = () => { signal.removeEventListener("abort", cancel); resolve(); };
+    }),
+    fetcher: async url => {
+      if (failed) throw new Error("synthetic-private-error");
+      if (url.endsWith("/usercode")) return Response.json({ device_auth_id: "synthetic-device", user_code: "ABCD-EFGH", interval: 1 });
+      if (url.endsWith("/deviceauth/token")) return Response.json({ authorization_code: "synthetic-code", code_verifier: "a".repeat(43) });
+      const claims = { email: "authorized@example.org", email_verified: true, "https://api.openai.com/auth": { chatgpt_account_id: "synthetic-account" } };
+      return Response.json({ access_token: "synthetic-ui-access", refresh_token: "synthetic-ui-refresh", expires_in: 3600,
+        id_token: `synthetic.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.synthetic` });
+    },
+  });
+  const service = await startGuiServer({ port: 0, root, authorizationOptions: { oauth }, poolConnection: { sync: async () => { syncs++; } } });
+  const host = createServer((_request, response) => {
+    response.setHeader("Content-Type", "text/html; charset=utf-8");
+    response.end(`<html><body style="margin:0"><iframe sandbox="allow-scripts" style="border:0;width:100%;height:100vh" src="http://127.0.0.1:${service.port}/ui"></iframe><script>window.received=[];addEventListener('message', event=>window.received.push(event.data));</script></body></html>`);
+  });
+  host.listen(0, "127.0.0.1");
+  await once(host, "listening");
+  let browser;
+  context.after(async () => {
+    await browser?.close();
+    await service.close();
+    await new Promise(resolve => host.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge", headless: true });
+  const page = await browser.newPage({ viewport: { width: 1200, height: 1000 } });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(`http://127.0.0.1:${host.address().port}`);
+  const frame = page.frameLocator("iframe");
+  const click = selector => frame.locator(selector).click();
+  await frame.locator("#poolReadiness").filter({ hasText: "还没有账号" }).waitFor();
+  await click("#authorizeAccount");
+  await frame.locator("#authorizationStart:enabled").waitFor();
+  await click("#authorizationStart");
+  await frame.locator("#authorizationInstructions").filter({ hasText: "ABCD-EFGH" }).waitFor();
+  await click("#authorizationOpen");
+  await page.waitForFunction(() => window.received.some(message => message.method === "url.open"));
+  assert.deepEqual(await page.evaluate(() => window.received.find(message => message.method === "url.open")),
+    { magpie: 1, method: "url.open", params: { url: "https://auth.openai.com/codex/device" } });
+  await click("#authorizationClose");
+  await click("#authorizeAccount");
+  await frame.locator("#authorizationInstructions").filter({ hasText: "ABCD-EFGH" }).waitFor();
+  for (const scheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    for (const width of [320, 640, 1200]) {
+      await page.setViewportSize({ width, height: 1000 });
+      assert.ok(await frame.locator("#authorizationModal").evaluate(element => element.scrollWidth <= element.clientWidth), `authorization overflow ${width} ${scheme}`);
+    }
+  }
+  await click("#authorizationCancel");
+  await frame.locator("#authorizationStatus").filter({ hasText: "授权已取消" }).waitFor();
+  assert.equal(aborts, 1);
+  failed = true;
+  await click("#authorizationStart");
+  await frame.locator("#authorizationStatus").filter({ hasText: "无法完成官方授权" }).waitFor();
+  assert.ok(!(await frame.locator("body").textContent()).includes("synthetic-private-error"));
+  failed = false;
+  await click("#authorizationStart");
+  await frame.locator("#authorizationInstructions").filter({ hasText: "ABCD-EFGH" }).waitFor();
+  release();
+  await frame.locator("#authorizationStatus").filter({ hasText: "授权已加密保存" }).waitFor();
+  await frame.locator("#poolReadiness").filter({ hasText: "1 个具备本地调用条件" }).waitFor();
+  assert.equal(syncs, 1);
+  assert.equal(await frame.locator("#list article").count(), 1);
+  await click("#authorizationClose");
+  await page.route("**/api/accounts**", route => route.abort());
+  await click("#refresh");
+  await frame.locator("#time").filter({ hasText: "显示上次结果" }).waitFor();
+  assert.equal(await frame.locator("#list article").count(), 1);
+  assert.equal(await frame.locator("#panel").evaluate(element => element.inert), true);
+  await page.unroute("**/api/accounts**");
+  await click("#refresh");
+  await frame.locator("#time").filter({ hasText: "已检查" }).waitFor();
+  assert.equal(await frame.locator("#panel").evaluate(element => element.inert), false);
+  for (const width of [320, 640, 1200]) {
+    await page.setViewportSize({ width, height: 1000 });
+    assert.ok(await frame.locator("html").evaluate(element => element.scrollWidth <= element.clientWidth), `onboarding overflow ${width}`);
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.waitForTimeout(200);
+  if (process.env.QA_ONBOARDING_SCREENSHOT) await page.screenshot({ path: process.env.QA_ONBOARDING_SCREENSHOT });
   assert.deepEqual(errors, []);
 });

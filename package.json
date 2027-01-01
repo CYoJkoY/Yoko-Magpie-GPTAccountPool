@@ -1,6 +1,6 @@
 {
   "name": "magpie-gptfree-manager",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "Magpie GPTFree 账号池与供应商：加密管理、授权维护、模型发现与 Responses 流式调用。",
   "type": "module",
   "main": "./index.mjs",
@@ -9,8 +9,8 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node index.mjs",
-    "check": "node --check index.mjs && node --check gui/entry.js && node --check gui/app.js && node --check gui/maintenance-ui.js && node --check gui/provider-ui.js && node --check lib/pool-connection.mjs && node --check lib/account-maintenance.mjs && node --check lib/maintenance-client.mjs && node --check lib/account-lease.mjs && node --check lib/pool-runtime.mjs && node --check lib/pool-provider.mjs && node --check lib/device-oauth.mjs && node --check lib/response-protocol.mjs && node --check lib/provider-config.mjs && node --check lib/provider-stats.mjs && node --check lib/account-credentials.mjs && node --check lib/import-format.mjs && node --check lib/gui-service.mjs && node --check lib/service-lifecycle.mjs",
-    "test": "node --test test/manager.test.mjs test/service.test.mjs test/lifecycle.test.mjs test/maintenance.test.mjs test/provider.test.mjs test/connection.test.mjs test/oauth.test.mjs test/native-provider.test.mjs test/dashboard.mjs",
+    "check": "node --check index.mjs && node --check gui/entry.js && node --check gui/app.js && node --check gui/maintenance-ui.js && node --check gui/provider-ui.js && node --check gui/authorization-ui.js && node --check lib/page-authorization.mjs && node --check lib/pool-connection.mjs && node --check lib/account-maintenance.mjs && node --check lib/maintenance-client.mjs && node --check lib/account-lease.mjs && node --check lib/pool-runtime.mjs && node --check lib/pool-provider.mjs && node --check lib/device-oauth.mjs && node --check lib/response-protocol.mjs && node --check lib/provider-config.mjs && node --check lib/provider-stats.mjs && node --check lib/account-credentials.mjs && node --check lib/import-format.mjs && node --check lib/gui-service.mjs && node --check lib/service-lifecycle.mjs",
+    "test": "node --test test/manager.test.mjs test/service.test.mjs test/lifecycle.test.mjs test/maintenance.test.mjs test/provider.test.mjs test/connection.test.mjs test/oauth.test.mjs test/page-authorization.test.mjs test/native-provider.test.mjs test/dashboard.mjs",
     "bench": "node scripts/benchmark.mjs",
     "bench:dashboard": "node scripts/bench-dashboard.mjs"
   },
@@ -21,10 +21,12 @@
   "bugs": "https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool/issues",
   "magpie": {
     "name": "GPTFree 账号管理",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSI+CiAgPHJlY3Qgd2lkdGg9IjQ4IiBoZWlnaHQ9IjQ4IiByeD0iMTQiIGZpbGw9IiMxMjY4NTUiLz4KICA8cGF0aCBkPSJtOSAyOSAxNSA4IDE1LTgiIHN0cm9rZT0iIzg2ZDRiOSIgc3Ryb2tlLXdpZHRoPSIzLjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxwYXRoIGQ9Im05IDIyIDE1IDggMTUtOCIgc3Ryb2tlPSIjYzJmMmRmIiBzdHJva2Utd2lkdGg9IjMuMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPHBhdGggZD0ibTkgMTUgMTUtNyAxNSA3LTE1IDh6IiBmaWxsPSIjZjVmZmZhIi8+Cjwvc3ZnPgo=",
     "page": {
       "title": "GPTFree 账号管理",
       "titles": { "zh": "GPTFree 账号管理", "zh-TW": "GPTFree 帳號管理" },
       "file": "gui/entry.html",
+      "icon": "gui/icon.svg",
       "service": { "port": 37991, "option": "port" },
       "keepAlive": true
     }

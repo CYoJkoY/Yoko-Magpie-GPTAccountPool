@@ -105,6 +105,7 @@ await import(${JSON.stringify(pathToFileURL(resolve(hostPath)).href)});
   assert.equal(JSON.stringify(savedAuth).includes("synthetic-access"), false);
   const providers = (await rpc("providers", {})).result;
   const pool = providers.find(value => value.id === providerID);
+  assert.match(pool.icon, /^data:image\/svg\+xml;base64,/);
   assert.equal(pool.signedIn, true);
   assert.match(pool.accountId, /1 个待验证账号$/);
   assert.equal(pool.single, true);
