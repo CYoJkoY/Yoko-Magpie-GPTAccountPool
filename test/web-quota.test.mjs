@@ -23,7 +23,7 @@ async function fixture(context, options = {}) {
   const manager = createManager(root, { now: () => now });
   await manager.apply({ action: "import", revision: (await manager.snapshot()).revision, group: "normal",
     emails: JSON.stringify([account]) });
-  const maintenance = createAccountMaintenance(root, { now: () => now, ...options });
+  const maintenance = createAccountMaintenance(root, { now: () => now, quotaClient: options.client, ...options });
   context.after(async () => { await maintenance.close(); await rm(root, { recursive: true, force: true }); });
   return { root, manager, maintenance };
 }
@@ -229,6 +229,95 @@ test("removing an account during login cannot recreate it or save its returned t
   await maintenance.loginAndCheckQuota();
   assert.equal((await readVault(root)).rows.length, 0);
   assert.match((await maintenance.status()).error, /凭据已改变/);
+});
+
+test("read-only quota reuses an existing access token without sending stored password or TOTP", async () => {
+  const requests = [];
+  const client = clientWith(async input => { requests.push(input); return quota(5); });
+  const saved = { ...account, credentials: { ...account.credentials, accessToken: "existing-access-token", expiresAt: credentials.webExpiresAt } };
+  const result = await client.maintain(saved, { allowPassword: false });
+  assert.equal(result.imageQuota, 5);
+  assert.equal(result.authenticated, false);
+  assert.equal(result.passwordAttempted, false);
+  assert.deepEqual(requests, [{ action: "quota", email: saved.email, accessToken: saved.credentials.accessToken }]);
+});
+
+test("read-only quota never falls back to password login after token rejection", async () => {
+  for (const quotaIssue of ["login-failed", "access-denied", "identity-mismatch"]) {
+    let calls = 0;
+    const client = clientWith(async input => {
+      calls++;
+      assert.equal(input.action, "quota");
+      return { status: "reauth-required", quotaIssue };
+    });
+    const result = await client.maintain({ ...account, credentials: { ...account.credentials, ...credentials } }, { allowPassword: false });
+    assert.equal(result.quotaIssue, quotaIssue);
+    assert.equal(result.passwordAttempted, false);
+    assert.equal(calls, 1);
+  }
+});
+
+test("100-account manual quota uses the upstream transport and never logs in the 99 password-only accounts", async context => {
+  let prepared = 0, quotaRequests = 0, oldRequests = 0;
+  const loginClient = createWebQuotaClient("unused", { now: () => now, worker: {
+    prepare: async () => { prepared++; },
+    run: async input => {
+      assert.equal(input.action, "quota");
+      assert.deepEqual(Object.keys(input).sort(), ["accessToken", "action", "email"]);
+      quotaRequests++;
+      return quota(5);
+    },
+  } });
+  const client = { maintain: async () => { oldRequests++; return { status: "transient-error" }; } };
+  const { root, manager, maintenance } = await fixture(context, { client, loginClient, quotaClient: loginClient });
+  const accounts = Array.from({ length: 98 }, (_, index) => ({ email: `password-${index}@example.org`, credentials: { ...account.credentials } }));
+  accounts.push({ email: "existing-token@example.org", credentials: { accessToken: "existing-access-token", expiresAt: credentials.webExpiresAt } });
+  await manager.apply({ action: "import", revision: (await manager.snapshot()).revision, group: "normal", emails: JSON.stringify(accounts) });
+  const before = new Map((await readVault(root)).rows.map(row => [row.email, JSON.stringify(row.credentials)]));
+  await maintenance.checkQuota();
+  const { rows } = await readVault(root);
+  assert.equal(rows.length, 100);
+  assert.equal(rows.find(row => row.email === "existing-token@example.org").maintenance.imageQuota, 5);
+  for (const row of rows) assert.equal(JSON.stringify(row.credentials), before.get(row.email));
+  assert.equal(prepared, 1);
+  assert.equal(quotaRequests, 1);
+  assert.equal(oldRequests, 0);
+  const status = await maintenance.status();
+  assert.equal(status.error, null);
+  assert.equal(status.summary.quotaKnown, 1);
+  assert.equal(status.summary.awaitingAuthorization, 99);
+  assert.equal(status.summary.authenticated, 0);
+  assert.equal(status.summary.removed, 0);
+});
+
+test("password-only manual quota does not prepare Python or attempt login", async context => {
+  const loginClient = createWebQuotaClient("unused", { now: () => now, worker: {
+    prepare: async () => { throw new Error("unexpected environment preparation"); },
+    run: async () => { throw new Error("unexpected network request"); },
+  } });
+  const { maintenance } = await fixture(context, { loginClient });
+  await maintenance.checkQuota();
+  const status = await maintenance.status();
+  assert.equal(status.error, null);
+  assert.equal(status.summary.awaitingAuthorization, 1);
+});
+
+test("cookie-only quota retains the existing session transport and never prepares the token worker", async context => {
+  let calls = 0;
+  const client = { maintain: async (_, options) => {
+    calls++;
+    assert.equal(options.allowPassword, false);
+    assert.equal(options.refreshTokens, false);
+    return { status: "healthy", imageQuota: 3, credentialSource: "web" };
+  } };
+  const { root, maintenance } = await fixture(context, { client, quotaClient: { prepare: async () => { throw new Error("unexpected token transport"); } } });
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows[0].credentials = { sessionToken: "saved-official-session" };
+    return { changed: 1 };
+  });
+  await maintenance.checkQuota();
+  assert.equal(calls, 1);
+  assert.equal((await readVault(root)).rows[0].maintenance.imageQuota, 3);
 });
 
 test("worker checks dependencies once and sends secrets on stdin, never command arguments", async () => {
