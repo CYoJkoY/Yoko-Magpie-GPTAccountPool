@@ -568,11 +568,29 @@ test("maintenance telemetry refreshes safely without replacing drafts and stops 
   await frame.locator("#maintenanceStatus").filter({ hasText: "正在维护" }).waitFor();
   assert.equal(await frame.locator('[name="intervalMinutes"]').inputValue(), "45");
   assert.equal(await frame.locator("#maintenanceProgress").getAttribute("value"), "3");
+  await frame.locator("#auto").evaluate(element => {
+    window.__pollTimers = new Set();
+    const setIntervalNative = window.setInterval.bind(window);
+    const clearIntervalNative = window.clearInterval.bind(window);
+    window.setInterval = (callback, delay, ...args) => {
+      const timer = setIntervalNative(callback, delay, ...args);
+      if (delay === 30000) window.__pollTimers.add(timer);
+      return timer;
+    };
+    window.clearInterval = timer => {
+      window.__pollTimers.delete(timer);
+      return clearIntervalNative(timer);
+    };
+    element.checked = true;
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+    if (window.__pollTimers.size !== 1) throw new Error("Expected exactly one dashboard poll timer");
+  });
   await frame.locator("body").evaluate(() => {
     Object.defineProperty(document, "hidden", { configurable: true, value: true });
     document.dispatchEvent(new Event("visibilitychange"));
   });
   const hiddenRequests = requests;
+  assert.equal(await frame.locator("body").evaluate(() => window.__pollTimers.size), 0);
   await page.clock.runFor(30000);
   assert.equal(requests, hiddenRequests);
   value = { ...value, revision: "offline-ui-revision-2", running: false, lastFinishedAt: new Date(instant + 30000).toISOString(), summary: { ...value.summary, processed: 9, healthy: 4 } };
@@ -580,6 +598,7 @@ test("maintenance telemetry refreshes safely without replacing drafts and stops 
     Object.defineProperty(document, "hidden", { configurable: true, value: false });
     document.dispatchEvent(new Event("visibilitychange"));
   });
+  assert.equal(await frame.locator("body").evaluate(() => window.__pollTimers.size), 1);
   await page.clock.runFor(1);
   await frame.locator("#maintenanceStatus").filter({ hasText: "后台设置已变更" }).waitFor();
   assert.equal(await frame.locator('[name="intervalMinutes"]').inputValue(), "45");
