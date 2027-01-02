@@ -102,6 +102,28 @@ test("entry reports bridge failure and invalid configuration without navigating"
   assert.equal(view.target, undefined);
 });
 
+test("dashboard serves the complete browser module dependency graph", async context => {
+  const { base } = await fixture(context);
+  const pending = [new URL("/app.js", base)];
+  const visited = new Set();
+  while (pending.length) {
+    const url = pending.pop();
+    if (visited.has(url.href)) continue;
+    visited.add(url.href);
+    const response = await fetch(url, { headers: { origin: "null" } });
+    assert.equal(response.status, 200, url.pathname);
+    assert.match(response.headers.get("content-type"), /javascript/, url.pathname);
+    assert.equal(response.headers.get("access-control-allow-origin"), "null", url.pathname);
+    const source = await response.text();
+    for (const dependency of source.matchAll(/(?:import|export)\s[^;]*?\bfrom\s*["'](\.[^"']+)["']/g)) {
+      const target = new URL(dependency[1], url);
+      assert.equal(target.origin, base);
+      pending.push(target);
+    }
+  }
+  assert.ok(visited.has(new URL("/web-session.mjs", base).href));
+});
+
 test("loopback service checks Host, origin, page key and fixed paths", async context => {
   const { base, headers } = await fixture(context);
   const badHost = await new Promise((resolve, reject) => {

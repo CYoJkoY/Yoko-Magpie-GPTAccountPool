@@ -71,7 +71,7 @@ test("all registered accounts can activate the provider while runtime eligibilit
   const result = await hooks.auth.methods.find(method => method.type === "api").authorize();
   assert.deepEqual(result, { type: "success", key: poolMarker });
   assert.equal(JSON.stringify(result).includes("synthetic-password"), false);
-  assert.equal(accountEligibility(account("tokens@example.org", { sessionToken: "web-only" }), initialTime), "missing-token");
+  assert.equal(accountEligibility(account("tokens@example.org", { sessionToken: "web-only" }), initialTime), "web-session-only");
 });
 
 test("model discovery is authenticated, coalesced, cloned and invalidated by account eligibility", async context => {
@@ -417,7 +417,7 @@ test("web sessions cannot advertise Codex models or send Responses", async conte
   const response = await options.fetch(`${codexBase}/responses`, request({ model: "web-model", stream: false }));
   assert.equal(response.status, 403);
   assert.equal((await response.json()).error.code, "codex_authorization_required");
-  assert.deepEqual(paths, ["/backend-api/me"]);
+  assert.deepEqual(paths, ["/backend-api/me", "/api/auth/session"]);
   assert.deepEqual((await readVault(root)).rows[0].credentials, credentials);
 });
 
@@ -433,7 +433,7 @@ test("web credentials do not override OAuth identity, cooldowns or pauses", () =
   const mismatch = { ...row, credentials: { ...row.credentials, webAccessToken: jwt({ email: "other@example.org" }) } };
   assert.equal(accountEligibility(mismatch, initialTime), "web-session-only");
   assert.equal(providerCredentials(mismatch, initialTime), undefined);
-  assert.equal(accountEligibility(account("web@example.org", { sessionToken: "synthetic-cookie" }), initialTime), "missing-token");
+  assert.equal(accountEligibility(account("web@example.org", { sessionToken: "synthetic-cookie" }), initialTime), "web-session-only");
   const mixed = { ...row, credentials: { ...row.credentials, accessToken: "synthetic-oauth-access", refreshToken: "synthetic-refresh" } };
   assert.equal(providerCredentials(mixed, initialTime).accessToken, "synthetic-oauth-access");
   for (const status of ["invalid", "identity-mismatch", "blocked", "rate-limited", "transient-error"]) {

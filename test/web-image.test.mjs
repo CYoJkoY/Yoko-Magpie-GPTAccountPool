@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createWebImageClient, parseWebImageEvents, webImageCapability } from "../lib/web-image-client.mjs";
+import { normalizeWebSession, renewableWebSession, webSessionHeaders } from "../lib/web-session.mjs";
+import { accountEligibility, webEligibility } from "../lib/pool-runtime.mjs";
+
+const browserSession = () => ({ userAgent: "Test browser/1.0", cookies: [
+  { name: "__Secure-next-auth.session-token.0", value: "session-first", domain: ".chatgpt.com", path: "/", expires: -1, secure: true },
+  { name: "__Secure-next-auth.session-token.1", value: "session-second", domain: ".chatgpt.com", path: "/", expires: -1, secure: true },
+  { name: "oai-did", value: "original-device", domain: "chatgpt.com", path: "/", expires: -1, secure: true },
+  { name: "scoped", value: "scoped-value", domain: "chatgpt.com", path: "/backend-api/conversation", expires: -1, secure: true },
+  { name: "expired", value: "expired-value", domain: "chatgpt.com", path: "/", expires: 1, secure: true },
+] });
 
 const row = { email: "image@example.com", credentials: { webAccessToken: "web-test-session", webAccountId: "web-account" } };
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aNuoAAAAASUVORK5CYII=", "base64");
@@ -33,6 +43,106 @@ function fixture(overrides = {}) {
   const client = createWebImageClient({ fetcher, pollMs: 0, pollAttempts: 2, wait: async (_milliseconds, signal) => signal?.throwIfAborted() });
   return { client, calls };
 }
+
+test("browser web sessions preserve cookie scope, chunked sessions, device identity and user agent", () => {
+  const credentials = { webSession: normalizeWebSession(browserSession()) };
+  assert.equal(renewableWebSession(credentials), true);
+  const auth = webSessionHeaders(credentials, "/api/auth/session");
+  assert.equal(auth.get("User-Agent"), "Test browser/1.0");
+  assert.equal(auth.get("OAI-Device-Id"), "original-device");
+  assert.equal(auth.get("Cookie"), "__Secure-next-auth.session-token.0=session-first; __Secure-next-auth.session-token.1=session-second; oai-did=original-device");
+  assert.ok(webSessionHeaders(credentials, "/backend-api/conversation/init").get("Cookie").startsWith("scoped=scoped-value;"));
+  assert.equal(webSessionHeaders(credentials, "/backend-api/conversations").get("Cookie").includes("scoped="), false);
+  assert.equal(webSessionHeaders({ sessionToken: "session-only" }, "/backend-api/me").has("Cookie"), false);
+});
+
+test("browser session import rejects foreign domains, duplicate cookies, header injection and oversized context", () => {
+  for (const session of [
+    { ...browserSession(), userAgent: "bad\r\nAuthorization: secret" },
+    { ...browserSession(), cookies: [{ ...browserSession().cookies[0], domain: "chatgpt.com.evil.example" }] },
+    { ...browserSession(), cookies: [{ ...browserSession().cookies[0], value: "bad; extra=secret" }] },
+    { ...browserSession(), cookies: [{ ...browserSession().cookies[0], value: "bad\nvalue" }] },
+    { ...browserSession(), cookies: [browserSession().cookies[0], browserSession().cookies[0]] },
+    { ...browserSession(), cookies: [{ ...browserSession().cookies[0], value: "x".repeat(32769) }] },
+  ]) assert.throws(() => normalizeWebSession(session), /网页浏览器会话格式无效/);
+  assert.equal(renewableWebSession({ webSession: "invalid-json" }), false);
+  assert.equal(renewableWebSession({ webSession: normalizeWebSession({ ...browserSession(), cookies: [browserSession().cookies[4]] }) }), false);
+});
+
+test("cookie-only and renewable expired web credentials are eligible only for web drawing", () => {
+  for (const credentials of [{ sessionToken: "session-only" }, { webSession: normalizeWebSession(browserSession()) },
+    { sessionToken: "session-only", webAccessToken: "old-token", webExpiresAt: "2000-01-01T00:00:00Z" }]) {
+    const account = { email: row.email, credentials };
+    assert.equal(webEligibility(account, Date.now()), "eligible");
+    assert.equal(accountEligibility(account, Date.now()), "web-session-only");
+  }
+});
+
+test("web drawing renews a browser session with cookie-only auth and retains browser context through download", async () => {
+  const account = { email: row.email, credentials: { webSession: normalizeWebSession(browserSession()) } };
+  const { client, calls } = fixture({ "/api/auth/session": options => {
+    assert.equal(options.headers.has("Authorization"), false);
+    assert.equal(options.headers.get("User-Agent"), "Test browser/1.0");
+    assert.ok(options.headers.get("Cookie").includes("session-token.1=session-second"));
+    return json({ accessToken: "renewed-web-token", user: { email: row.email }, expires: "2099-01-01T00:00:00Z" });
+  } });
+  const capability = await client.discover(account);
+  await client.generate(account, capability, { prompt: "A triangle" });
+  assert.equal(calls.filter(call => call.url.pathname === "/api/auth/session").length, 1);
+  for (const call of calls.filter(call => call.url.origin === "https://chatgpt.com" && call.url.pathname !== "/api/auth/session")) {
+    assert.equal(call.headers.get("Authorization"), "Bearer renewed-web-token");
+    assert.equal(call.headers.get("User-Agent"), "Test browser/1.0");
+    assert.equal(call.headers.get("OAI-Device-Id"), "original-device");
+    assert.equal(call.headers.get("Cookie").includes("expired="), false);
+  }
+  assert.deepEqual(Object.keys(account.credentials), ["webSession"]);
+  const download = calls.find(call => call.url.origin !== "https://chatgpt.com");
+  assert.ok(download);
+  for (const name of ["Authorization", "Cookie", "OAI-Device-Id", "User-Agent"]) assert.equal(download.headers.has(name), false);
+});
+
+test("explicit web refresh discards temporary session tokens without changing imported browser state", async () => {
+  let exchanges = 0;
+  const { client, calls } = fixture({ "/api/auth/session": () => {
+    exchanges++;
+    return json({ accessToken: `renewed-${exchanges}`, user: { email: row.email } });
+  } });
+  const account = { email: row.email, credentials: { webSession: normalizeWebSession(browserSession()) } };
+  await client.discover(account);
+  await client.discover(account);
+  assert.equal(exchanges, 1);
+  client.resetVerification();
+  await client.discover(account);
+  assert.equal(exchanges, 2);
+  const identities = calls.filter(call => call.url.pathname === "/backend-api/me");
+  assert.equal(identities[2].headers.get("Authorization"), "Bearer renewed-2");
+  for (const call of identities) assert.equal(call.headers.get("OAI-Device-Id"), "original-device");
+});
+
+test("web renewal rejects expired, absent and mismatched session identities before sending a bearer token", async () => {
+  for (const [value, code] of [[{}, "web_session_required"],
+    [{ accessToken: "renewed", user: { email: row.email }, expires: "2000-01-01T00:00:00Z" }, "web_session_required"],
+    [{ accessToken: "renewed", user: { email: "different@example.com" } }, "web_identity_mismatch"]]) {
+    const { client, calls } = fixture({ "/api/auth/session": () => json(value) });
+    await assert.rejects(client.discover({ email: row.email, credentials: { sessionToken: "session-only" } }), { code });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].headers.has("Authorization"), false);
+  }
+});
+
+test("a rejected web access token renews only at identity discovery and verification still pauses submission", async () => {
+  const { client, calls } = fixture({
+    "/api/auth/session": () => json({ accessToken: "renewed", user: { email: row.email } }),
+    "/backend-api/me": options => options.headers.get("Authorization") === "Bearer renewed" ? json({ email: row.email }) : new Response("Expired", { status: 401 }),
+    "/backend-api/sentinel/chat-requirements": () => json({ token: "requirements", turnstile: { required: true } }),
+  });
+  const account = { ...row, credentials: { ...row.credentials, sessionToken: "session-only" } };
+  const capability = await client.discover(account);
+  await assert.rejects(client.generate(account, capability, { prompt: "A triangle" }), { code: "web_verification_required" });
+  assert.equal(calls.filter(call => call.url.pathname === "/backend-api/me").length, 2);
+  assert.equal(calls.filter(call => call.url.pathname === "/api/auth/session").length, 1);
+  assert.equal(calls.some(call => call.url.pathname.includes("/f/conversation")), false);
+});
 
 test("web capability uses actual model and image feature information", () => {
   assert.deepEqual(webImageCapability({ default_model_slug: "actual", models: [{ slug: "actual" }] },
