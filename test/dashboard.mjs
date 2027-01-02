@@ -710,7 +710,7 @@ test("management-page onboarding, official browser bridge and read-error recover
   await frame.locator("#authorizationInstructions").filter({ hasText: "ABCD-EFGH" }).waitFor();
   release();
   await frame.locator("#authorizationStatus").filter({ hasText: "授权已加密保存" }).waitFor();
-  await frame.locator("#poolReadiness").filter({ hasText: "1 个具备本地调用条件" }).waitFor();
+  await frame.locator("#poolReadiness").filter({ hasText: "1 个具备 Codex 本地调用条件" }).waitFor();
   assert.equal(syncs, 1);
   assert.equal(await frame.locator("#list article").count(), 1);
   await click("#authorizationClose");
@@ -768,5 +768,78 @@ test("management-page onboarding, official browser bridge and read-error recover
   await page.emulateMedia({ colorScheme: "light" });
   await page.waitForTimeout(200);
   if (process.env.QA_ONBOARDING_SCREENSHOT) await page.screenshot({ path: process.env.QA_ONBOARDING_SCREENSHOT });
+  assert.deepEqual(errors, []);
+});
+
+test("isolated web login recovery works in the scripts-only manager frame", {
+  skip: !process.env.TEST_DASHBOARD, timeout: 60000,
+}, async context => {
+  const { chromium } = createRequire(import.meta.url)("playwright");
+  const root = await mkdtemp(join(tmpdir(), "gptfree-web-recovery-dashboard-"));
+  const manager = createManager(root);
+  await manager.apply({ action: "import", revision: (await manager.snapshot()).revision, group: "normal", emails: "browser@example.org" });
+  let closes = 0;
+  let captures = 0;
+  let checks = 0;
+  let mismatch = true;
+  const service = await startGuiServer({ root, port: 0, webLoginOptions: {
+    launch: async ({ channel }) => {
+      assert.equal(channel, "chrome");
+      return { close: async () => { closes++; }, capture: async () => {
+        captures++;
+        return { session: { user: { email: mismatch ? "wrong@example.org" : "browser@example.org" },
+          accessToken: "synthetic-ui-web-token", expires: "2099-01-01T00:00:00Z" }, userAgent: "Synthetic Browser/1.0",
+        cookies: [{ name: "__Secure-next-auth.session-token", value: "synthetic-ui-session-cookie", domain: ".chatgpt.com", path: "/", expires: -1, secure: true }] };
+      } };
+    },
+    check: async () => { checks++; },
+  } });
+  const host = createServer((_request, response) => {
+    response.setHeader("Content-Type", "text/html");
+    response.end(`<iframe width="1200" height="740" sandbox="allow-scripts" src="http://127.0.0.1:${service.port}/ui"></iframe>`);
+  });
+  let browser;
+  context.after(async () => {
+    await browser?.close();
+    host.close();
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  host.listen(0, "127.0.0.1");
+  await once(host, "listening");
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(`http://127.0.0.1:${host.address().port}`);
+  const frame = page.frameLocator("iframe");
+  await frame.locator("#list article").waitFor();
+  await frame.locator('#list input[type="checkbox"]').first().check();
+  await frame.locator("#webLoginOpen").click();
+  await frame.locator("#webLoginStart:enabled").waitFor();
+  await assertDialogLayout(frame, "#webLoginModal", false);
+  await frame.locator("#webLoginBrowser").selectOption("chrome");
+  await frame.locator("#webLoginStart").click();
+  await frame.locator("#webLoginSave:visible:enabled").waitFor();
+  assert.equal(captures, 0);
+  await frame.locator("#webLoginClose").click();
+  await frame.locator("#webLoginModal").waitFor({ state: "hidden" });
+  assert.equal(closes, 1);
+  assert.equal((await readVault(root)).rows[0].credentials?.webSession, undefined);
+  await frame.locator("#webLoginOpen").click();
+  await frame.locator("#webLoginStart:enabled").waitFor();
+  await frame.locator("#webLoginStart").click();
+  await frame.locator("#webLoginSave:visible:enabled").waitFor();
+  await frame.locator("#webLoginSave").click();
+  await frame.locator("#webLoginStatus").filter({ hasText: "邮箱与所选账号不一致" }).waitFor();
+  assert.equal((await readVault(root)).rows[0].credentials?.webSession, undefined);
+  mismatch = false;
+  await frame.locator("#webLoginSave:visible:enabled").click();
+  await frame.locator("#webLoginStatus").filter({ hasText: "绘图模型检查通过" }).waitFor();
+  assert.equal(checks, 1);
+  assert.equal(closes, 2);
+  assert.equal((await readVault(root)).rows[0].credentials.webAccessToken, "synthetic-ui-web-token");
+  assert.ok(!(await frame.locator("body").textContent()).includes("synthetic-ui-session-cookie"));
+  await frame.locator("#webLoginClose").click();
   assert.deepEqual(errors, []);
 });
