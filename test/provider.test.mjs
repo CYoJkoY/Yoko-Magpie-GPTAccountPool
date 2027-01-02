@@ -30,6 +30,31 @@ const request = (extra = {}) => ({ method: "POST", headers: { "Content-Type": "a
 const imageRequest = () => ({ method: "POST", headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ model: "gpt-image-2", prompt: "A test image" }) });
 
+for (const thirdUsable of [false, true]) test(`image account budget includes ${thirdUsable ? "mixed refresh and generation" : "failed authorization refreshes"}`, async context => {
+  const rows = Array.from({ length: 5 }, (_, index) => account(`budget-${index}@example.org`, {
+    accessToken: `expired-${index}`, refreshToken: `refresh-${index}`, expiresAt: new Date(initialTime - 1).toISOString() }));
+  const root = await fixture(context, rows);
+  const refreshes = [];
+  let posts = 0;
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
+    if (String(url).endsWith("/oauth/token")) {
+      const token = JSON.parse(init.body).refresh_token;
+      refreshes.push(token);
+      if (thirdUsable && token === rows[2].credentials.refreshToken) return Response.json({ access_token: "usable-third", expires_in: 3600 });
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    }
+    posts++;
+    return new Response(null, { status: 429 });
+  } });
+  const options = await loader(hooks);
+  const response = await options.fetch(`${codexBase}/images/generations`, imageRequest());
+  assert.equal(response.status, thirdUsable ? 429 : 401);
+  assert.equal(new Set(refreshes).size, 3);
+  assert.equal(refreshes.length, 3);
+  assert.equal(posts, thirdUsable ? 1 : 0);
+  assert.equal((await readVault(root)).rows.length, 5);
+});
+
 async function fixture(context, rows = [account()]) {
   const root = await mkdtemp(join(tmpdir(), "gptfree-provider-"));
   context.after(async () => {

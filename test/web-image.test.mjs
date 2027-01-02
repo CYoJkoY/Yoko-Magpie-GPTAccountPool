@@ -21,6 +21,16 @@ const message = pointer => ({ conversation_id: "conversation-1", message: { id: 
 const json = value => Response.json(value);
 const stream = text => new Response(text + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
 
+for (const verification of [false, true]) test(`HTTP200 submission ${verification ? "verification" : "quota"} keeps its semantic error and is never safe to replay`, async () => {
+  const { client, calls } = fixture({ "/backend-api/f/conversation": () => json({ error: {
+    code: verification ? "verification_required" : "rate_limit_exceeded" } }) });
+  const capability = await client.discover(row, AbortSignal.timeout(1000));
+  await assert.rejects(client.generate(row, capability, { prompt: "A test image" }, AbortSignal.timeout(1000)), error =>
+    error.code === (verification ? "web_verification_required" : "web_image_rate_limited") && error.safeToFailover !== true);
+  assert.equal(calls.filter(call => call.url.pathname === "/backend-api/f/conversation").length, 1);
+  assert.equal(Boolean(client.verificationError(row)), verification);
+});
+
 function fixture(overrides = {}) {
   const calls = [];
   const fetcher = async (raw, options = {}) => {
