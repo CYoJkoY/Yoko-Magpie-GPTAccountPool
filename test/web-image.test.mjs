@@ -101,6 +101,20 @@ test("web drawing renews a browser session with cookie-only auth and retains bro
   for (const name of ["Authorization", "Cookie", "OAI-Device-Id", "User-Agent"]) assert.equal(download.headers.has(name), false);
 });
 
+test("web generation permits account failover only before submission is accepted", async () => {
+  const preflight = fixture({ "/backend-api/sentinel/chat-requirements": () => new Response(null, { status: 429 }) });
+  await assert.rejects(preflight.client.generate(row, { model: "web-default" }, { prompt: "Synthetic picture" }),
+    error => error.code === "web_image_rate_limited" && error.safeToFailover === true);
+  assert.equal(preflight.calls.some(call => call.url.pathname === "/backend-api/f/conversation"), false);
+  const polling = fixture({
+    "/backend-api/f/conversation": () => stream(event(message())),
+    "/backend-api/conversation/conversation-1": () => new Response(null, { status: 429 }),
+  });
+  await assert.rejects(polling.client.generate(row, { model: "web-default" }, { prompt: "Synthetic picture" }),
+    error => error.code === "web_image_rate_limited" && error.safeToFailover !== true);
+  assert.equal(polling.calls.filter(call => call.url.pathname === "/backend-api/f/conversation").length, 1);
+});
+
 test("explicit web refresh discards temporary session tokens without changing imported browser state", async () => {
   let exchanges = 0;
   const { client, calls } = fixture({ "/api/auth/session": () => {

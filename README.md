@@ -2,7 +2,7 @@
 
 GPTFree Account Pool combines an encrypted account dashboard with a native Magpie provider. Manage authorized account credentials, discover available models, and draw directly from Magpie. Codex drawing uses its dedicated Images API; ChatGPT web drawing uses a separate web session and conversation. Background maintenance is optional. **Source pool files are never modified.** Provider requests and enabled maintenance contact the account service; token refresh can rotate credentials.
 
-当前源码版本 **1.15.0**。变更与升级兼容性见 [CHANGELOG](CHANGELOG.md)，安装来源、自动更新设置和旧版排查见 [更新与发布](docs/releases.md)。源码版本不表示 GitHub Release 或 npm 已发布；管理页标题下会显示实际运行版本。
+当前源码版本 **1.15.1**。变更与升级兼容性见 [CHANGELOG](CHANGELOG.md)，安装来源、自动更新设置和旧版排查见 [更新与发布](docs/releases.md)。源码版本不表示 GitHub Release 或 npm 已发布；管理页标题下会显示实际运行版本。
 
 ## Provider model discovery
 
