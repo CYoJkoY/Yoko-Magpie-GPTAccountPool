@@ -80,6 +80,7 @@ export async function validatePackageContents(contents, manifest) {
 }
 
 async function releaseMetadata(directory, expectedCommit) {
+  if (runGit(["status", "--porcelain", "--untracked-files=no"])) throw new Error("Commit or restore tracked changes before building a source-identified release package.");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   const changelog = await readFile(changelogPath, "utf8");
   const sourceCommit = expectedCommit ?? runGit(["rev-parse", "HEAD"]);
