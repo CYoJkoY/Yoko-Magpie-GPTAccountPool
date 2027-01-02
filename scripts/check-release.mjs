@@ -28,9 +28,14 @@ export function validateRelease({ version, changelog, tag, baseVersion, changedF
     const comparison = current.findIndex((part, index) => part !== previous[index]);
     const newer = comparison >= 0 && current[comparison] > previous[comparison];
     if (comparison >= 0 && !newer) throw new Error("Release version cannot move backwards.");
-    const runtimeManifest = value => Object.fromEntries(Object.entries(value).filter(([key]) => !["scripts", "files"].includes(key)));
+    const releaseScripts = new Set(["check:release", "test:release", "release:build", "release:verify", "release:notes", "release:preflight"]);
+    const runtimeManifest = value => Object.fromEntries(Object.entries(value).flatMap(([key, entry]) => {
+      if (key === "scripts") return [[key, Object.fromEntries(Object.entries(entry).filter(([name]) => !releaseScripts.has(name)))]];
+      if (key === "files") return [[key, entry.filter(path => !["scripts/check-release.mjs", "scripts/release-package.mjs"].includes(path))]];
+      return [[key, entry]];
+    }));
     const packageChanged = !manifest || !baseManifest || !isDeepStrictEqual(runtimeManifest(manifest), runtimeManifest(baseManifest));
-    const runtimeChanged = changedFiles.some(path => /^(?:index\.mjs$|(?:lib|gui|python)\/)/.test(path) || (path === "package.json" && packageChanged));
+    const runtimeChanged = changedFiles.some(path => !/\.md$/.test(path) && !/^\.github\/workflows\/.*\.ya?ml$/.test(path) && !/^test\//.test(path) && path !== "scripts/check-release.mjs" && path !== "scripts/release-package.mjs" && (path !== "package.json" || packageChanged));
     if (runtimeChanged && !newer) throw new Error("Runtime changes require a newer package version and release notes.");
   }
 }
@@ -53,11 +58,11 @@ async function main() {
   if (process.argv.includes("--reject-existing-tag")) {
     if (!tag) throw new Error("Set RELEASE_TAG before checking whether a release tag already exists.");
     try {
-      const existing = execFileSync("git", ["ls-remote", "--exit-code", "--tags", "origin", `refs/tags/${tag}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-      if (existing) throw new Error(`Remote tag ${tag} already exists; release tags are immutable.`);
+      const references = execFileSync("git", ["ls-remote", "--tags", "origin", `refs/tags/${tag}*`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+      if (references.split(/\r?\n/).some(line => [`refs/tags/${tag}`, `refs/tags/${tag}^{}`].includes(line.split(/\s+/)[1]))) throw new Error(`Remote tag ${tag} already exists; release tags are immutable.`);
     } catch (error) {
       if (error.message.includes("already exists")) throw error;
-      if (error.status !== 2) throw new Error("Could not verify remote tag availability via git ls-remote.");
+      throw new Error("Could not verify remote tag availability via git ls-remote.");
     }
   }
   console.log(`Release metadata verified: v${manifest.version}${base ? " (including base comparison)" : ""}`);

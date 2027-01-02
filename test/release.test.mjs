@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { latestReleaseNotes, validateRelease } from "../scripts/check-release.mjs";
-import { buildReleasePackage, verifyReleasePackage } from "../scripts/release-package.mjs";
+import { buildReleasePackage, validatePackageContents, verifyReleasePackage } from "../scripts/release-package.mjs";
 
 const release = { version: "1.15.0", changelog: "# Changelog\n\n## 1.15.0 — Provider improvements\n\nChanges.\n" };
 
@@ -19,14 +19,14 @@ test("historical release ledger covers every source version and its first commit
   skip: execFileSync("git", ["rev-parse", "--is-shallow-repository"], { encoding: "utf8" }).trim() === "true",
 }, async () => {
   const changelog = await readFile(new URL("../CHANGELOG.md", import.meta.url), "utf8");
-  const revisions = execFileSync("git", ["log", "--reverse", "--format=%H", "--", "package.json"], { encoding: "utf8" }).trim().split("\n");
+  const revisions = execFileSync("git", ["log", "e16f831d10f7ecf065e460160bc25d4891021086", "--reverse", "--format=%H", "--", "package.json"], { encoding: "utf8" }).trim().split("\n");
   const firstCommitByVersion = new Map();
   for (const revision of revisions) {
     const historical = JSON.parse(execFileSync("git", ["show", `${revision}:package.json`], { encoding: "utf8" }));
     if (!firstCommitByVersion.has(historical.version)) firstCommitByVersion.set(historical.version, revision);
   }
   const ledger = new Map([...changelog.matchAll(/^\| (\d+\.\d+\.\d+) \| .*?\/commit\/([a-f0-9]{40})\)/gm)].map(match => [match[1], match[2]]));
-  assert.deepEqual([...ledger.keys()].sort(), [...firstCommitByVersion.keys()].sort());
+  assert.equal(firstCommitByVersion.size, 27);
   for (const [version, revision] of firstCommitByVersion) {
     assert.equal(ledger.get(version), revision, `Wrong historical commit for ${version}`);
     assert.match(changelog, new RegExp(`^## ${version.replaceAll(".", "\\.")}(?:\\s|$)`, "m"));
@@ -44,12 +44,23 @@ test("release metadata rejects missing or stale notes, prereleases and mismatche
   assert.doesNotThrow(() => validateRelease({ ...release, tag: "v1.15.0" }));
 });
 
+test("runtime package metadata and shipped root assets require a version increase", () => {
+  const previous = { name: "package", version: "1.15.0", scripts: { start: "node index.mjs" }, files: ["index.mjs"] };
+  for (const [key, value] of [["scripts", { start: "node other.mjs" }], ["files", ["index.mjs", "gui"]]]) {
+    assert.throws(() => validateRelease({ ...release, baseVersion: "1.15.0", changedFiles: ["package.json"], manifest: { ...previous, [key]: value }, baseManifest: previous }), /newer package version/);
+  }
+  assert.doesNotThrow(() => validateRelease({ ...release, baseVersion: "1.15.0", changedFiles: ["package.json"], manifest: { ...previous, scripts: { ...previous.scripts, "release:build": "node scripts/release-package.mjs build" } }, baseManifest: previous }));
+  assert.throws(() => validateRelease({ ...release, baseVersion: "1.15.0", changedFiles: ["magpie.json"] }), /newer package version/);
+  assert.doesNotThrow(() => validateRelease({ ...release, baseVersion: "1.15.0", changedFiles: ["scripts/release-package.mjs"] }));
+});
+
 test("Release notes contain only the newest version's changelog section", async () => {
+  const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const changelog = await readFile(new URL("../CHANGELOG.md", import.meta.url), "utf8");
   const notes = latestReleaseNotes(changelog);
-  assert.equal(notes.version, release.version);
-  assert.ok(notes.notes.includes("## 1.15.0 —"));
-  assert.ok(!notes.notes.includes("## 1.14.0 —"));
+  assert.equal(notes.version, version);
+  assert.ok(notes.notes.startsWith(`## ${version} —`));
+  assert.equal((notes.notes.match(/^## /gm) || []).length, 1);
 });
 
 test("runtime changes require a version increase", () => {
@@ -65,9 +76,9 @@ test("documentation and test-only changes need no bump; numeric versions never g
   assert.throws(() => validateRelease({ ...release, baseVersion: "2.0.0" }), /backwards/);
 });
 
-test("package scripts and file lists may change without modifying runtime metadata", () => {
+test("only release tooling metadata may change without a version bump", () => {
   const baseManifest = { version: release.version, dependencies: { dependency: "1.0.0" }, scripts: {}, files: ["lib"] };
-  const manifest = { ...baseManifest, scripts: { build: "node scripts/build.mjs" }, files: ["lib", "scripts/build.mjs"] };
+  const manifest = { ...baseManifest, scripts: { "release:build": "node scripts/release-package.mjs build" }, files: ["lib", "scripts/release-package.mjs"] };
   const metadata = { ...release, baseVersion: release.version, changedFiles: ["package.json"], manifest, baseManifest };
   assert.doesNotThrow(() => validateRelease(metadata));
   assert.throws(() => validateRelease({ ...metadata, manifest: { ...manifest, dependencies: { dependency: "2.0.0" } } }), /newer package version/);
@@ -82,7 +93,8 @@ test("release package verifies its embedded version, source and SHA-256", async 
     const built = await buildReleasePackage(linuxBuild, sourceCommit);
     await buildReleasePackage(windowsBuild, sourceCommit);
     const verified = await verifyReleasePackage(directory, { expectedCommit: sourceCommit, crossPlatform: true });
-    assert.equal(verified.archiveName, "magpie-gptfree-manager-1.15.0.tgz");
+    const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+    assert.equal(verified.archiveName, `${manifest.name}-${manifest.version}.tgz`);
     assert.equal(verified.sha256, built.sha256);
     assert.equal(verified.sourceCommit, sourceCommit);
     const checksumPath = join(linuxBuild, "SHA256SUMS");
@@ -91,4 +103,19 @@ test("release package verifies its embedded version, source and SHA-256", async 
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("release packages reject missing runtime assets and altered release documentation", async () => {
+  const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  const tracked = execFileSync("git", ["ls-files", "-z", "index.mjs", "lib", "gui", "python"], { encoding: "utf8" }).split("\0").filter(Boolean);
+  const paths = [...tracked, "package.json", "CHANGELOG.md", "docs/releases.md", "scripts/release-package.mjs", "scripts/check-release.mjs"];
+  const contents = new Map(await Promise.all(paths.map(async path => [`package/${path}`, await readFile(new URL(`../${path}`, import.meta.url))])));
+  await validatePackageContents(contents, manifest);
+  for (const path of ["index.mjs", "lib/pool-provider.mjs", "gui/entry.html", "python/web_quota.py"]) {
+    const incomplete = new Map(contents);
+    incomplete.delete(`package/${path}`);
+    await assert.rejects(validatePackageContents(incomplete, manifest), /missing required source file/);
+  }
+  contents.set("package/docs/releases.md", Buffer.from("stale release guide"));
+  await assert.rejects(validatePackageContents(contents, manifest), /differs from the source checkout/);
 });

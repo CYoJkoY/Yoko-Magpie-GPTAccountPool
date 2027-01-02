@@ -64,6 +64,21 @@ function packagedFiles(contents) {
   return files;
 }
 
+export async function validatePackageContents(contents, manifest) {
+  const required = new Set(["package.json", "CHANGELOG.md", "docs/releases.md", "scripts/release-package.mjs", "scripts/check-release.mjs"]);
+  for (const value of [manifest.main, manifest.exports, manifest.magpie?.page?.file, manifest.magpie?.page?.icon]) {
+    if (typeof value === "string" && !value.startsWith("#")) required.add(value.replace(/^\.\//, ""));
+  }
+  const tracked = runGit(["ls-files", "-z", "index.mjs", "lib", "gui", "python"]).split("\0").filter(Boolean);
+  for (const path of tracked) required.add(path);
+  for (const path of required) {
+    const actual = contents.get(`package/${path}`);
+    if (!actual) throw new Error(`Package is missing required source file ${path}.`);
+    const expected = await readFile(join(root, path));
+    if (!actual.equals(expected)) throw new Error(`Package source file ${path} differs from the source checkout.`);
+  }
+}
+
 async function releaseMetadata(directory, expectedCommit) {
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   const changelog = await readFile(changelogPath, "utf8");
@@ -136,6 +151,7 @@ export async function verifyReleasePackage(directory, { expectedCommit, crossPla
       throw new Error(`${label} provenance manifest does not match the package bytes and version.`);
     }
     const contents = packagedFiles(archive);
+    await validatePackageContents(contents, manifest);
     const packageManifest = contents.get("package/package.json");
     if (!packageManifest) throw new Error(`${label} does not contain package/package.json.`);
     const packaged = JSON.parse(packageManifest.toString("utf8"));
