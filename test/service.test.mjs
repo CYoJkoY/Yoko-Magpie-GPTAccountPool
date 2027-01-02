@@ -24,6 +24,20 @@ async function fixture(context) {
   return { base, headers };
 }
 
+test("dashboard displays the running service version without caching it", async context => {
+  const { base } = await fixture(context);
+  const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  for (const path of ["/ui", "/gptfree-manager-v2"]) {
+    const page = await fetch(base + path);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get("cache-control"), "no-store");
+    assert.equal(page.headers.get("x-gptfree-version"), version);
+    const html = await page.text();
+    assert.ok(html.includes(`id="pluginVersion">运行版本 v${version}</small>`));
+    assert.ok(!html.includes("__PLUGIN_VERSION__"));
+  }
+});
+
 test("Magpie entry, bridge and named plugin hook agree on configuration", async context => {
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url)));
   const { page } = manifest.magpie;
@@ -139,6 +153,8 @@ test("loopback service checks Host, origin, page key and fixed paths", async con
   const ping = await fetch(base + "/api/ping", { headers });
   assert.equal(ping.status, 204);
   assert.equal(await ping.text(), "");
+  const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(ping.headers.get("x-gptfree-version"), version);
   for (const path of ["/app.js", "/import-format.mjs", "/account-credentials.mjs"]) {
     const module = await fetch(base + path, { headers: { origin: "null" } });
     assert.equal(module.status, 200);

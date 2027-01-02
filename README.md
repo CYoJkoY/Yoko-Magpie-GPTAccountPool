@@ -2,6 +2,8 @@
 
 GPTFree Account Pool combines an encrypted account dashboard with a native Magpie provider. Manage authorized account credentials, discover available models, and draw directly from Magpie. Codex drawing uses its dedicated Images API; ChatGPT web drawing uses a separate web session and conversation. Background maintenance is optional. **Source pool files are never modified.** Provider requests and enabled maintenance contact the account service; token refresh can rotate credentials.
 
+当前源码版本 **1.15.0**。变更与升级兼容性见 [CHANGELOG](CHANGELOG.md)，安装来源、自动更新设置和旧版排查见 [更新与发布](docs/releases.md)。源码版本不表示 GitHub Release 或 npm 已发布；管理页标题下会显示实际运行版本。
+
 ## Provider model discovery
 
 - The provider sign-in menu now includes **选择 TXT/JSON 文件导入账号（不覆盖已有凭据）**. This uses your system file picker and the same encrypted account registry as the dashboard; it does not depend on the dashboard's HTTP port. Official device authorization remains the first method. See [account onboarding and routing](docs/provider-accounts.md) for formats, permissions and troubleshooting.
@@ -146,6 +148,8 @@ Do not run another token-renewing application against the same copied refresh to
 Native provider call counters are kept separately in `provider-stats.json` using hashed account identifiers and no prompts, responses, emails, or tokens. They are combined with existing local usage statistics in the dashboard, do not change the account-edit revision, and are best-effort rather than billing records. Removing an account does not immediately erase its old counters; obsolete entries are pruned on a later statistics write. Delete this file separately if you need to erase those usage metadata.
 
 ### Updates and port conflicts
+
+GitHub 安装由 Magpie 按分支/标签的提交变化检测更新，固定提交不会自动提示；非社区插件应按需启用 **Automatic updates**。更新后重新打开管理页，核对运行版本；具体步骤见 [升级与排查](docs/releases.md#升级与排查)。
 
 **Upgrading from 1.1 or earlier?** Fully quit Magpie, including the tray app, and reopen it once. Older releases cannot respond to a handoff request. Closing the dashboard alone does not stop the old listener.
 
