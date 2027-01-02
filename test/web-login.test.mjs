@@ -10,6 +10,7 @@ import { changeWithRetry } from "../lib/account-lease.mjs";
 import { createWebLogin } from "../lib/web-login.mjs";
 import { launchWebLoginBrowser, WebLoginError } from "../lib/web-login-browser.mjs";
 import { startGuiServer } from "../lib/gui-service.mjs";
+import { accountEligibility, webEligibility } from "../lib/pool-runtime.mjs";
 
 const email = "login@example.org";
 const secrets = { token: "synthetic-web-login-access", cookie: "synthetic-browser-session-cookie", device: "synthetic-browser-device" };
@@ -78,6 +79,86 @@ test("explicit web login encrypts matching browser context without changing Code
   }
   assert.ok(!publicData.includes("login@example.org"));
   assert.ok((await manager.audit()).some(entry => entry.action === "web-login"));
+});
+
+for (const status of ["identity-mismatch", "login-required", "reauth-required", "invalid", "blocked"]) {
+  test(`saving a verified web session restores routing after stale ${status} maintenance`, async context => {
+    const { login, target, root } = await fixture(context);
+    await changeWithRetry(root, rows => {
+      rows[0].maintenance = { credentialSource: "web", status, quotaIssue: "verification-required", nextCheckAt: "2099-01-01T00:00:00Z" };
+      return { changed: 1 };
+    });
+    assert.notEqual(webEligibility((await readVault(root)).rows[0]), "eligible");
+    await login.start("page", target, "chrome");
+    await waitFor(login, "pending");
+    await login.save("page");
+    await waitFor(login, "success");
+    const row = (await readVault(root)).rows[0];
+    assert.equal(row.maintenance, undefined);
+    assert.equal(webEligibility(row), "eligible");
+  });
+}
+
+test("web session recovery preserves independent authorization maintenance", async context => {
+  const { login, target, root } = await fixture(context);
+  const maintenance = { credentialSource: "codex", status: "invalid", nextCheckAt: "2099-01-01T00:00:00Z" };
+  await changeWithRetry(root, rows => { rows[0].maintenance = maintenance; return { changed: 1 }; });
+  await login.start("page", target, "chrome");
+  await waitFor(login, "pending");
+  await login.save("page");
+  await waitFor(login, "success");
+  const row = (await readVault(root)).rows[0];
+  assert.deepEqual(row.maintenance, maintenance);
+  assert.equal(webEligibility(row), "eligible");
+});
+
+for (const [status, eligibility] of [["invalid", "invalid"], ["identity-mismatch", "invalid"], ["blocked", "cooldown"],
+  ["rate-limited", "cooldown"], ["transient-error", "cooldown"], ["healthy", "eligible"]]) {
+  test(`web recovery preserves nested ${status} authorization`, async context => {
+    const { login, target, root } = await fixture(context);
+    const authorization = { status, checkedAt: "2026-01-01T00:00:00Z", nextCheckAt: "2099-01-01T00:00:00Z" };
+    await changeWithRetry(root, rows => {
+      rows[0].maintenance = { credentialSource: "web", status: "invalid", quotaIssue: "verification-required", authorization };
+      return { changed: 1 };
+    });
+    assert.equal(accountEligibility((await readVault(root)).rows[0]), eligibility);
+    await login.start("page", target, "chrome");
+    await waitFor(login, "pending");
+    await login.save("page");
+    await waitFor(login, "success");
+    const row = (await readVault(root)).rows[0];
+    assert.deepEqual(row.maintenance, authorization);
+    assert.equal(accountEligibility(row), eligibility);
+    assert.equal(webEligibility(row), "eligible");
+  });
+}
+
+test("default post-save browser check uses the selected browser without HTTP transport", async context => {
+  let launches = 0;
+  let closes = 0;
+  let httpCalls = 0;
+  const { login, target } = await fixture(context, {
+    check: undefined,
+    environment: { MAGPIE_GPTFREE_WEB_IMAGE_MODE: "browser", MAGPIE_GPTFREE_WEB_IMAGE_BROWSER: "msedge" },
+    webTransportFactory: () => { httpCalls++; throw new Error("HTTP transport must not be prepared"); },
+    webBrowserLaunch: async options => {
+      launches++;
+      assert.equal(options.channel, "msedge");
+      return { page: { setDefaultTimeout() {}, url: () => "https://chatgpt.com/",
+        evaluate: async () => ({ challenge: false, limited: false }),
+        locator: () => ({ first: () => ({ isVisible: async () => true }), count: async () => 0 }) },
+        capture: async () => capturedSession(), close: async () => { closes++; } };
+    },
+  });
+  await login.start("page", target, "chrome");
+  await waitFor(login, "pending");
+  await login.save("page");
+  const result = await waitFor(login, "success");
+  assert.equal(result.saved, true);
+  assert.deepEqual(result.check, { ok: true });
+  assert.equal(launches, 1);
+  assert.equal(closes, 1);
+  assert.equal(httpCalls, 0);
 });
 
 test("mismatched identity is not saved and can be corrected in the same browser", async context => {

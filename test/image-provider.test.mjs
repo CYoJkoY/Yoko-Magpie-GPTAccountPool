@@ -9,6 +9,9 @@ import { changeVault, readVault } from "../lib/pool-vault.mjs";
 import { flushProviderStats } from "../lib/provider-stats.mjs";
 import { codexBase, poolMarker, providerID } from "../lib/provider-config.mjs";
 import { imageCatalog, imageRequest, imageResponse } from "../lib/image-protocol.mjs";
+import { Readable } from "node:stream";
+import { writeFile } from "node:fs/promises";
+import { WebLoginError } from "../lib/web-login-browser.mjs";
 
 const initialTime = Date.parse("2026-12-01T12:00:00Z");
 const auth = { type: "api", key: poolMarker };
@@ -758,4 +761,97 @@ test("expanded image payloads and aborted conversions remain bounded", async () 
   await assert.rejects(imageRequest(request, bytes, false, 4096, controller.signal));
   await assert.rejects(imageResponse(Response.json({ status: "completed", output: "invalid" }), { format: "b64_json", outputFormat: "png" }),
     error => error.code === "image_generation_failed");
+});
+
+function browserPoolFixture(state) {
+  return async ({ session }) => {
+    const email = JSON.parse(session).cookies[0].value;
+    state.launches.push(email);
+    let submitted = false;
+    function locator(selector, parent = "") {
+      const scope = parent + selector;
+      const value = { first: () => value, last: () => value, locator: child => locator(child, scope),
+        count: async () => scope.includes("message-author") ? Number(submitted) : 1,
+        isVisible: async () => true, isEnabled: async () => true, waitFor: async () => {}, fill: async () => {}, hover: async () => {},
+        click: async () => {
+          if (scope.includes("send-button")) {
+            submitted = true;
+            state.sends.push(email);
+            if (state.uncertain) throw new Error("private browser diagnostic");
+          }
+        },
+      };
+      return value;
+    }
+    const downloadDirectory = await mkdtemp(join(tmpdir(), "magpie-pool-download-test-"));
+    const downloadPath = join(downloadDirectory, "generated.png");
+    return { close: async () => { await rm(downloadDirectory, { recursive: true, force: true }); }, capture: async () => ({ session: { user: { email } } }), page: {
+      url: () => "https://chatgpt.com/", setDefaultTimeout() {}, locator,
+      evaluate: async () => ({ challenge: email === state.challenge, limited: false }),
+      waitForEvent: async () => ({ path: async () => { await writeFile(downloadPath, Buffer.from(png, "base64")); return downloadPath; } }),
+    } };
+  };
+}
+
+async function browserPoolAccounts(root, multiple = false) {
+  await webOnly(root);
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows[0].credentials.webSession = JSON.stringify({ userAgent: "Test browser/1.0", cookies: [
+      { name: "oai-did", value: rows[0].email, domain: "chatgpt.com", path: "/", expires: -1, secure: true },
+    ] });
+    if (multiple) {
+      const second = structuredClone(rows[0]);
+      second.email = "healthy-browser@example.org";
+      second.credentials.webAccessToken = "other-web-token";
+      second.credentials.webSession = second.credentials.webSession.replace(rows[0].email, second.email);
+      rows.push(second);
+    }
+    return { changed: rows.length };
+  });
+}
+
+test("explicit browser mode routes web drawing through the page without private HTTP calls", async context => {
+  const state = { launches: [], sends: [] };
+  const { root, options, requests } = await fixture(context, [], finished,
+    () => assert.fail("Browser mode must not invoke the private web interface"),
+    { webImageMode: "browser", webBrowserLaunch: browserPoolFixture(state) });
+  await browserPoolAccounts(root);
+  const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal((await response.json()).data[0].b64_json, png);
+  assert.deepEqual(state.sends, ["image-test@example.org"]);
+  assert.ok(requests.every(item => !item.url.startsWith("https://chatgpt.com")));
+});
+
+test("browser setup failures retain actionable discovery errors", async context => {
+  const { root, hooks } = await fixture(context, [], finished, undefined,
+    { webImageMode: "browser", webBrowserLaunch: async () => { throw new WebLoginError("private browser launch detail"); } });
+  await browserPoolAccounts(root);
+  await assert.rejects(hooks.provider.models({}, { auth }), error =>
+    error.code === "web_image_browser_unavailable" && !String(error).includes("private browser"));
+});
+
+test("browser verification is isolated and selects a healthy account without hammering", async context => {
+  const state = { launches: [], sends: [], challenge: "image-test@example.org" };
+  const { root, options } = await fixture(context, [], finished, undefined,
+    { webImageMode: "browser", webBrowserLaunch: browserPoolFixture(state) });
+  await browserPoolAccounts(root, true);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+    assert.equal(response.status, 200, await response.clone().text());
+  }
+  assert.equal(state.launches.filter(email => email === state.challenge).length, 1);
+  assert.deepEqual(state.sends, ["healthy-browser@example.org", "healthy-browser@example.org"]);
+});
+
+test("browser uncertain submission never fails over to another healthy account", async context => {
+  const state = { launches: [], sends: [], uncertain: true };
+  const { root, options } = await fixture(context, [], finished, undefined,
+    { webImageMode: "browser", webBrowserLaunch: browserPoolFixture(state) });
+  await browserPoolAccounts(root, true);
+  const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).error.code, "web_image_result_uncertain");
+  assert.deepEqual(state.sends, ["image-test@example.org"]);
+  assert.ok(!state.launches.includes("healthy-browser@example.org"));
 });

@@ -69,8 +69,11 @@ test("Magpie sidebar and native provider icons use supported, packaged formats",
   assert.equal(pageIcon, await readFile(new URL("../icon.svg", import.meta.url), "utf8"));
   const provider = createPoolProvider("unused-synthetic-root");
   assert.match(provider.auth.icon, /^data:image\/svg\+xml;base64,/);
-  assert.equal(manifest.magpie.icon, provider.auth.icon);
-  assert.equal(Buffer.from(provider.auth.icon.split(",")[1], "base64").toString(), pageIcon);
+  assert.match(manifest.magpie.icon, /^data:image\/svg\+xml;base64,/);
+  const normalizeIcon = dataUri => Buffer.from(dataUri.split(",")[1], "base64").toString().replace(/\r\n/g, "\n");
+  const providerIcon = normalizeIcon(provider.auth.icon);
+  assert.equal(normalizeIcon(manifest.magpie.icon), providerIcon);
+  assert.equal(providerIcon, pageIcon.replace(/\r\n/g, "\n"));
   assert.equal((await readFile(new URL("../icon.png", import.meta.url))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
 });
 

@@ -252,7 +252,13 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
     for (const width of [320, 390, 840, 1220]) {
       await page.setViewportSize({ width, height: 900 });
       await page.locator("iframe").evaluate((element, pixels) => { element.width = pixels; }, width);
-      assert.ok(await frame.locator("#providerModal").evaluate(element => element.scrollWidth <= element.clientWidth), `provider dialog overflow at ${width}px ${scheme}`);
+      const overflow = await frame.locator("#providerModal").evaluate(element => ({
+        fits: element.scrollWidth <= element.clientWidth,
+        clientWidth: element.clientWidth,
+        scrollWidth: element.scrollWidth,
+        elements: [...element.querySelectorAll("*")].filter(child => child.scrollWidth > child.clientWidth || child.getBoundingClientRect().right > element.getBoundingClientRect().left + element.clientWidth).map(child => `${child.tagName}#${child.id}.${child.className}:${child.clientWidth}/${child.scrollWidth}`),
+      }));
+      assert.ok(overflow.fits, `provider dialog overflow at ${width}px ${scheme}: ${JSON.stringify(overflow)}`);
       await assertDialogLayout(frame, "#providerModal", width <= 640);
     }
   }
