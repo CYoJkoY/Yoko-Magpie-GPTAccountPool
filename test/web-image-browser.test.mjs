@@ -87,6 +87,17 @@ test("browser discovery checks the selected account but never submits", async ()
   assert.equal(state.closes, 1);
 });
 
+test("browser cleanup errors do not disappear during normal discovery", async () => {
+  const failure = new Error("browser cleanup failed");
+  const { client, browser, state } = fixture();
+  const close = browser.close;
+  browser.close = async () => { await close(); throw failure; };
+  await assert.rejects(client.discover(account()), error =>
+    error.code === "web_image_browser_unavailable" && !String(error).includes("browser cleanup failed"));
+  assert.equal(state.sends, 0);
+  assert.equal(state.closes, 1);
+});
+
 test("browser discovery sanitizes setup failures and preserves cancellation", async () => {
   const client = createBrowserWebImageClient({ launch: async () => { throw new WebLoginError("private launch diagnostic"); } });
   await assert.rejects(client.discover(account()), error =>

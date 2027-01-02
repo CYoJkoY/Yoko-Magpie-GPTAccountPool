@@ -1,6 +1,6 @@
 {
   "name": "magpie-gptfree-manager",
-  "version": "1.15.3",
+  "version": "1.15.4",
   "description": "Magpie GPTFree 账号池与供应商：加密管理、授权维护、模型发现与 Responses 流式调用。",
   "type": "module",
   "main": "./index.mjs",
