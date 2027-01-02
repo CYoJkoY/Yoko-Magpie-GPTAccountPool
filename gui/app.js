@@ -39,7 +39,7 @@ const levels = { good: "良好", watch: "关注", risk: "风险", critical: "异
 const groups = { normal: "常用组", burner: "备用组" };
 const labels = { import: "批量导入", sync: "本机同步", meta: "编辑标签与备注", tags: "批量标签", group: "调整分组", pause: "暂停管理", resume: "恢复管理", remove: "移除记录", audit: "操作记录" };
 const authLabels = { "address-only": "仅邮箱", stored: "资料已保存 · 未校验", "login-required": "资料已保存 · 待登录", unverified: "令牌已保存 · 未校验", expired: "令牌已过期" };
-const fieldLabels = { password: "密码", totp: "2FA", accessToken: "访问令牌", refreshToken: "刷新令牌", idToken: "ID 令牌", sessionToken: "会话令牌", mailUrl: "邮箱链接", accountId: "账号 ID", expiresAt: "过期时间", webAccessToken: "网页访问令牌", webExpiresAt: "网页会话过期时间", webAccountId: "网页账号 ID" };
+const fieldLabels = { password: "密码", totp: "2FA", accessToken: "访问令牌", refreshToken: "刷新令牌", idToken: "ID 令牌", sessionToken: "会话令牌", mailUrl: "邮箱链接", accountId: "账号 ID", expiresAt: "过期时间", webAccessToken: "网页访问令牌", webExpiresAt: "网页会话过期时间", webAccountId: "网页账号 ID", webSession: "网页浏览器会话" };
 const quotaLabels = { stale: "数据过期", error: "检查异常", blocked: "限流或冷却", unchecked: "未检查", paused: "已暂停" };
 const needsReview = row => row.quotaState === "stale" || row.quotaState === "error";
 const hasQuota = row => row.quotaState === "available" || row.quotaState === "limited";
@@ -182,7 +182,7 @@ function renderRow(row) {
     quota.append(element("small", quotaIssues[row.maintenance.quotaIssue] || "生图余额未知，不代表余额为零"));
   } else if (!hasQuota(row)) {
     const fields = row.auth?.fields || [];
-    const method = fields.includes("sessionToken") || fields.includes("webAccessToken") ? "session" : fields.includes("accessToken") ? "token" : "missing";
+    const method = fields.includes("sessionToken") || fields.includes("webAccessToken") || fields.includes("webSession") ? "session" : fields.includes("accessToken") ? "token" : "missing";
     quota.append(element("small", quotaAccessLabels[method]));
   }
   if (row.quotaCheckedAt) quota.append(element("small", date(row.quotaCheckedAt)));

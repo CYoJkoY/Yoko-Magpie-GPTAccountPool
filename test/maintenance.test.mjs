@@ -6,9 +6,53 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { createAccountMaintenance, maintenanceDefaults } from "../lib/account-maintenance.mjs";
 import { createMaintenanceClient } from "../lib/maintenance-client.mjs";
+import { normalizeWebSession } from "../lib/web-session.mjs";
 import { createManager } from "../lib/manager.mjs";
 import { changeVault, readVault } from "../lib/pool-vault.mjs";
 import { startGuiServer } from "../lib/gui-service.mjs";
+
+test("browser-only quota checks restore the same web cookies and never use Codex or persist temporary tokens", async () => {
+  const credentials = { webSession: normalizeWebSession({ userAgent: "Test browser/1.0", cookies: [
+    { name: "__Secure-next-auth.session-token", value: "browser-session", domain: ".chatgpt.com", path: "/", expires: -1, secure: true },
+  ] }) };
+  const calls = [];
+  const client = createMaintenanceClient({ fetcher: async (url, options) => {
+    calls.push(url);
+    const headers = new Headers(options.headers);
+    assert.equal(headers.get("User-Agent"), "Test browser/1.0");
+    assert.match(headers.get("Cookie"), /session-token=browser-session/);
+    if (url === "https://chatgpt.com/api/auth/session") {
+      assert.equal(headers.has("Authorization"), false);
+      return Response.json({ user: { email: "browser@example.org" }, accessToken: "temporary-web-token" });
+    }
+    assert.equal(url, "https://chatgpt.com/backend-api/conversation/init");
+    assert.equal(headers.get("Authorization"), "Bearer temporary-web-token");
+    return Response.json({ limits_progress: [{ feature_name: "image_gen", remaining: 4 }] });
+  } });
+  const result = await client.maintain({ email: "browser@example.org", credentials }, { quotaOnly: true });
+  assert.equal(result.status, "healthy");
+  assert.equal(result.imageQuota, 4);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(Object.keys(credentials), ["webSession"]);
+  assert.equal(result.credentialSource, "web");
+});
+
+test("Codex maintenance never inherits a co-imported browser session", async () => {
+  const webSession = normalizeWebSession({ userAgent: "Browser/1.0", cookies: [
+    { name: "__Secure-next-auth.session-token", value: "browser-session", domain: "chatgpt.com", path: "/", expires: -1 },
+  ] });
+  const client = createMaintenanceClient({ fetcher: async (url, options) => {
+    const headers = new Headers(options.headers);
+    assert.equal(headers.get("Cookie"), null);
+    assert.equal(headers.get("User-Agent"), null);
+    assert.equal(headers.get("Authorization"), "Bearer codex-token");
+    return Response.json(url.endsWith("/me") ? { email: "browser@example.org" } :
+      { limits_progress: [{ feature_name: "image_gen", remaining: 4 }] });
+  } });
+  const result = await client.maintain({ email: "browser@example.org", credentials: { accessToken: "codex-token", webSession } }, {});
+  assert.equal(result.status, "healthy");
+  assert.equal(result.credentialSource, undefined);
+});
 
 const initialTime = Date.parse("2026-12-01T12:00:00Z");
 const email = "synthetic@example.org";

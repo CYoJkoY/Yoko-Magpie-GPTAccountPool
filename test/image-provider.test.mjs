@@ -119,6 +119,32 @@ test("web-only discovery exposes its own image model but never authorizes Codex 
   assert.deepEqual(await readVault(root), before);
 });
 
+test("session-cookie-only imports can discover and draw via web without modifying stored credentials or calling Codex", async context => {
+  const sessionURL = "https://chatgpt.com/api/auth/session";
+  const { root, hooks, options, requests } = await fixture(context, [], finished, (url, init) => {
+    if (url === sessionURL) {
+      assert.equal(init.headers.has("Authorization"), false);
+      assert.match(init.headers.get("Cookie"), /__Secure-next-auth.session-token=/);
+      return Response.json({ user: { email: "image-test@example.org" }, accessToken: webToken,
+        expires: new Date(initialTime + 60000).toISOString() });
+    }
+    return webResponse(url);
+  });
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows[0].credentials = { sessionToken: "web-session-cookie" };
+    return { changed: 1 };
+  });
+  const before = await readVault(root);
+  const models = await hooks.provider.models({}, { auth });
+  assert.deepEqual(Object.keys(models), ["gpt-image-web"]);
+  const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).data[0].b64_json, png);
+  assert.equal(requests.filter(item => item.url === sessionURL).length, 1);
+  assert.equal(requests.some(item => item.url.startsWith(codexBase)), false);
+  assert.deepEqual((await readVault(root)).rows[0].credentials, before.rows[0].credentials);
+});
+
 test("drawing model discovery never selects or inherits a conversation route", () => {
   for (const items of [[], [model("gpt-5.3-codex")], [model("gpt-5.4-mini", { visibility: "hidden" })],
     [model("arbitrary-conversation-model", { base_instructions: "Never inherit this prompt" })]]) {

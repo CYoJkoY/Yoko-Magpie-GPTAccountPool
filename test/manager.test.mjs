@@ -13,6 +13,30 @@ import { readVault } from "../lib/pool-vault.mjs";
 import { decodeFile, firstColumn, parseBatch } from "../lib/import-format.mjs";
 
 const roots = [];
+test("browser storage imports preserve encrypted web context rather than truncating it to a token", async () => {
+  const path = await root();
+  const manager = createManager(path);
+  const session = { email: "browser-import@example.org", userAgent: "Test browser/1.0", storageState: { cookies: [
+    { name: "__Secure-next-auth.session-token", value: "browser-session-value", domain: ".chatgpt.com", path: "/", expires: -1, secure: true },
+    { name: "oai-did", value: "browser-device", domain: "chatgpt.com", path: "/", expires: -1, secure: true },
+  ], origins: [{ origin: "https://chatgpt.com", localStorage: [{ name: "unrelated", value: "do-not-import" }] }] } };
+  const result = await manager.apply({ action: "import", revision: "", group: "normal", emails: JSON.stringify(session) });
+  const { rows } = await readVault(path);
+  assert.equal(rows[0].email, session.email);
+  const stored = JSON.parse(rows[0].credentials.webSession);
+  assert.equal(stored.cookies[0].value, "browser-session-value");
+  assert.equal(stored.userAgent, session.userAgent);
+  assert.equal(JSON.stringify(rows).includes("do-not-import"), false);
+  assert.equal(JSON.stringify(result).includes("browser-session-value"), false);
+  assert.equal(credentialSummary(rows[0].credentials).state, "unverified");
+  const withToken = parseBatch(JSON.stringify({ ...session, accessToken: "session-access", user: { email: session.email.toUpperCase() } }));
+  assert.deepEqual(withToken.errors, []);
+  assert.equal(withToken.records[0].credentials.webAccessToken, "session-access");
+  assert.ok(withToken.records[0].credentials.webSession);
+  assert.equal(parseBatch(JSON.stringify({ ...session, user: { email: "different@example.org" } })).records.length, 0);
+  assert.equal(parseBatch(JSON.stringify({ ...session, userAgent: undefined })).records.length, 0);
+});
+
 test("official web-session JSON imports as isolated web credentials and never replaces Codex credentials", async () => {
   const path = await root();
   const manager = createManager(path);
