@@ -10,6 +10,7 @@ import { changeWithRetry } from "../lib/account-lease.mjs";
 import { createWebLogin } from "../lib/web-login.mjs";
 import { launchWebLoginBrowser, WebLoginError } from "../lib/web-login-browser.mjs";
 import { startGuiServer } from "../lib/gui-service.mjs";
+import { webEligibility } from "../lib/pool-runtime.mjs";
 
 const email = "login@example.org";
 const secrets = { token: "synthetic-web-login-access", cookie: "synthetic-browser-session-cookie", device: "synthetic-browser-device" };
@@ -78,6 +79,37 @@ test("explicit web login encrypts matching browser context without changing Code
   }
   assert.ok(!publicData.includes("login@example.org"));
   assert.ok((await manager.audit()).some(entry => entry.action === "web-login"));
+});
+
+for (const status of ["identity-mismatch", "login-required", "reauth-required", "invalid", "blocked"]) {
+  test(`saving a verified web session restores routing after stale ${status} maintenance`, async context => {
+    const { login, target, root } = await fixture(context);
+    await changeWithRetry(root, rows => {
+      rows[0].maintenance = { credentialSource: "web", status, quotaIssue: "verification-required", nextCheckAt: "2099-01-01T00:00:00Z" };
+      return { changed: 1 };
+    });
+    assert.notEqual(webEligibility((await readVault(root)).rows[0]), "eligible");
+    await login.start("page", target, "chrome");
+    await waitFor(login, "pending");
+    await login.save("page");
+    await waitFor(login, "success");
+    const row = (await readVault(root)).rows[0];
+    assert.equal(row.maintenance, undefined);
+    assert.equal(webEligibility(row), "eligible");
+  });
+}
+
+test("web session recovery preserves independent authorization maintenance", async context => {
+  const { login, target, root } = await fixture(context);
+  const maintenance = { credentialSource: "codex", status: "invalid", nextCheckAt: "2099-01-01T00:00:00Z" };
+  await changeWithRetry(root, rows => { rows[0].maintenance = maintenance; return { changed: 1 }; });
+  await login.start("page", target, "chrome");
+  await waitFor(login, "pending");
+  await login.save("page");
+  await waitFor(login, "success");
+  const row = (await readVault(root)).rows[0];
+  assert.deepEqual(row.maintenance, maintenance);
+  assert.equal(webEligibility(row), "eligible");
 });
 
 test("mismatched identity is not saved and can be corrected in the same browser", async context => {

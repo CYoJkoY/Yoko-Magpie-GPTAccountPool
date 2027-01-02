@@ -1,9 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
+import { createWriteStream, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createBrowserWebImageClient } from "../lib/web-image-browser.mjs";
 import { launchWebLoginBrowser, WebLoginError } from "../lib/web-login-browser.mjs";
+import { providerLimits } from "../lib/provider-config.mjs";
+import { imageResponse } from "../lib/image-protocol.mjs";
 
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XuzsAAAAASUVORK5CYII=", "base64");
 const account = (email = "browser@example.org") => ({ email, credentials: { webSession: JSON.stringify({
@@ -41,12 +46,20 @@ function fixture(options = {}) {
     };
     return result;
   }
+  const downloadDirectory = mkdtempSync(join(tmpdir(), "magpie-download-test-"));
+  const downloadPath = join(downloadDirectory, "generated.png");
   const page = { url: () => state.url || "https://chatgpt.com/", setDefaultTimeout() {}, locator,
     on: (name, listener) => { listeners.set(name, listener); }, off: name => { listeners.delete(name); },
     evaluate: async () => ({ challenge: state.challenge, limited: state.limited }),
-    waitForEvent: async () => ({ createReadStream: async () => state.noStream ? null : Readable.from([png]) }),
+    waitForEvent: async () => ({ path: async () => {
+      if (state.noStream) return null;
+      const stream = createWriteStream(downloadPath);
+      stream.end(state.bytes || png);
+      await new Promise((resolve, reject) => { stream.once("finish", resolve); stream.once("error", reject); });
+      return downloadPath;
+    } }),
   };
-  const browser = { page, close: async () => { state.closes++; }, capture: async () => {
+  const browser = { page, close: async () => { state.closes++; rmSync(downloadDirectory, { recursive: true, force: true }); }, capture: async () => {
     if (state.captureError) throw state.captureError;
     return { session: { user: { email: state.email || "browser@example.org" } } };
   } };
@@ -72,6 +85,31 @@ test("browser discovery checks the selected account but never submits", async ()
   assert.deepEqual(await client.discover(account()), { model: "auto" });
   assert.equal(state.sends, 0);
   assert.equal(state.closes, 1);
+});
+
+test("browser discovery sanitizes setup failures and preserves cancellation", async () => {
+  const client = createBrowserWebImageClient({ launch: async () => { throw new WebLoginError("private launch diagnostic"); } });
+  await assert.rejects(client.discover(account()), error =>
+    error.code === "web_image_browser_unavailable" && !String(error).includes("private launch"));
+  const controller = new AbortController();
+  controller.abort(new Error("cancel discovery"));
+  await assert.rejects(client.discover(account(), controller.signal), /cancel discovery/);
+});
+
+test("browser download limit leaves room for base64 and response metadata", async () => {
+  const maxBytes = Math.floor((providerLimits.responseBytes - 1024) / 4) * 3;
+  const bytes = Buffer.alloc(maxBytes);
+  png.copy(bytes);
+  const allowed = fixture({ bytes });
+  const response = await allowed.client.generate(account(), {}, { prompt: "magpie" });
+  const normalized = await imageResponse(response, { format: "b64_json", outputFormat: "png" });
+  assert.equal(normalized.status, 200);
+  const rejected = fixture({ bytes: Buffer.alloc(maxBytes + 1) });
+  await assert.rejects(rejected.client.generate(account(), {}, { prompt: "magpie" }),
+    error => error.code === "body_too_large" && !error.safeToFailover);
+  assert.equal(rejected.state.sends, 1);
+  assert.equal(rejected.state.downloads, 1);
+  assert.equal(rejected.state.closes, 1);
 });
 
 test("a challenge pauses only its account until explicit reset or changed credentials", async () => {

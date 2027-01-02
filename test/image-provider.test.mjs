@@ -10,6 +10,8 @@ import { flushProviderStats } from "../lib/provider-stats.mjs";
 import { codexBase, poolMarker, providerID } from "../lib/provider-config.mjs";
 import { imageCatalog, imageRequest, imageResponse } from "../lib/image-protocol.mjs";
 import { Readable } from "node:stream";
+import { writeFile } from "node:fs/promises";
+import { WebLoginError } from "../lib/web-login-browser.mjs";
 
 const initialTime = Date.parse("2026-12-01T12:00:00Z");
 const auth = { type: "api", key: poolMarker };
@@ -781,10 +783,12 @@ function browserPoolFixture(state) {
       };
       return value;
     }
-    return { close: async () => {}, capture: async () => ({ session: { user: { email } } }), page: {
+    const downloadDirectory = await mkdtemp(join(tmpdir(), "magpie-pool-download-test-"));
+    const downloadPath = join(downloadDirectory, "generated.png");
+    return { close: async () => { await rm(downloadDirectory, { recursive: true, force: true }); }, capture: async () => ({ session: { user: { email } } }), page: {
       url: () => "https://chatgpt.com/", setDefaultTimeout() {}, locator,
       evaluate: async () => ({ challenge: email === state.challenge, limited: false }),
-      waitForEvent: async () => ({ createReadStream: async () => Readable.from([Buffer.from(png, "base64")]) }),
+      waitForEvent: async () => ({ path: async () => { await writeFile(downloadPath, Buffer.from(png, "base64")); return downloadPath; } }),
     } };
   };
 }
@@ -817,6 +821,14 @@ test("explicit browser mode routes web drawing through the page without private 
   assert.equal((await response.json()).data[0].b64_json, png);
   assert.deepEqual(state.sends, ["image-test@example.org"]);
   assert.ok(requests.every(item => !item.url.startsWith("https://chatgpt.com")));
+});
+
+test("browser setup failures retain actionable discovery errors", async context => {
+  const { root, hooks } = await fixture(context, [], finished, undefined,
+    { webImageMode: "browser", webBrowserLaunch: async () => { throw new WebLoginError("private browser launch detail"); } });
+  await browserPoolAccounts(root);
+  await assert.rejects(hooks.provider.models({}, { auth }), error =>
+    error.code === "web_image_browser_unavailable" && !String(error).includes("private browser"));
 });
 
 test("browser verification is isolated and selects a healthy account without hammering", async context => {
