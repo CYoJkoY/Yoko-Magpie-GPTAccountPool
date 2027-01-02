@@ -123,7 +123,7 @@
 
 | 版本 | 对应源码提交 | GitHub Release | 发布日期（UTC） |
 | --- | --- | --- | --- |
-| 1.15.0 | — | 待合并后记录标签对应提交 | Release 尚未创建 |
+| 1.15.0 | [`e16f831`](https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool/commit/e16f831d10f7ecf065e460160bc25d4891021086) | [v1.15.0](https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool/releases/tag/v1.15.0)（源码提交 [`0fab73b`](https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool/commit/0fab73b20c3688113f1e1412cd02e5fa5859aece)） | 2027-01-02 |
 | 1.14.0 | [`812b67f`](https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool/commit/812b67fe1e7a25252f5c8a2e32a127bf138e8bee) | 未发现标签或 Release | — |
 | 1.13.2 | [`bd2ad6f`](https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool/commit/bd2ad6f17c9ca49d910681d5a313b7d88790fe11) | 未发现标签或 Release | — |
 | 1.13.1 | [`03f86c5`](https://github.com/CYoJkoY/Yoko-Magpie-GPTAccountPool/commit/03f86c546f4cbedc0cad730be32a07ea4d1cc543) | 未发现标签或 Release | — |
