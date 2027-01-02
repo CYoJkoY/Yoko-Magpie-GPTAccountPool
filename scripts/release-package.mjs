@@ -182,7 +182,7 @@ async function main() {
   }
   if (command === "build") {
     const result = await buildReleasePackage(outputDirectory, options["source-commit"]);
-    console.log(JSON.stringify(result));
+    process.stdout.write(`${JSON.stringify(result)}\n`);
     return;
   }
   if (command === "verify") {
@@ -190,7 +190,7 @@ async function main() {
       expectedCommit: options["source-commit"],
       crossPlatform: Boolean(options["cross-platform"]),
     });
-    console.log(JSON.stringify(result));
+    process.stdout.write(`${JSON.stringify(result)}\n`);
     return;
   }
   throw new Error("Use release-package.mjs build|verify|notes.");
