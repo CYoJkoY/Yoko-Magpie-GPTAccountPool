@@ -141,7 +141,7 @@ footer { padding: 12px 18px; border-top: 1px solid var(--line); }
 #empty { text-align: center; padding: 70px 20px 90px; }
 #empty p, #intro { color: var(--sub); margin: 8px 0 20px; }
 #reset { margin: auto; }
-dialog { color: inherit; width: min(470px, 94vw); padding: 24px; overflow: auto; max-height: 90vh; box-shadow: 0 16px 64px #102e2640; }
+dialog { box-sizing: border-box; color: inherit; width: min(470px, 94vw); padding: 24px; overflow: auto; max-height: 90vh; box-shadow: 0 16px 64px #102e2640; }
 dialog * { min-width: 0; box-sizing: border-box; }
 dialog::backdrop { background: #0f201d66; }
 dialog .dialogIntro { margin-top: 10px; color: var(--sub); line-height: 1.65; }
