@@ -146,10 +146,11 @@ test("a rejected web access token renews only at identity discovery and verifica
 
 test("web capability uses actual model and image feature information", () => {
   assert.deepEqual(webImageCapability({ default_model_slug: "actual", models: [{ slug: "actual" }] },
-    { limits_progress: [{ feature_name: "image_gen", remaining: 0 }] }), { model: "actual" });
-  assert.deepEqual(webImageCapability({ models: [{ slug: "image-enabled", capabilities: { image_gen: true } }] }, {}), { model: "image-enabled" });
+    { limits_progress: [{ feature_name: "image_gen", remaining: 0 }] }), { model: "auto" });
+  assert.deepEqual(webImageCapability({ models: [{ slug: "image-enabled", capabilities: { image_gen: true } }] }, {}), { model: "auto" });
   for (const models of [{ models: [{ slug: "arbitrary-chat" }] }, { default_model_slug: "missing", models: [] }]) {
-    assert.throws(() => webImageCapability(models, { limits_progress: [{ feature_name: "image_gen" }] }), { code: "web_image_capability_unavailable" });
+    assert.throws(() => webImageCapability(models, {}), { code: "web_image_capability_unavailable" });
+    assert.deepEqual(webImageCapability(models, { limits_progress: [{ feature_name: "image_gen" }] }), { model: "auto" });
   }
 });
 
@@ -161,7 +162,7 @@ test("web generation uses its session, conduit, official model and image downloa
   assert.equal(calls.some(call => call.url.pathname.includes("codex")), false);
   const submitted = calls.find(call => call.url.pathname === "/backend-api/f/conversation");
   const body = JSON.parse(submitted.body);
-  assert.equal(body.model, "web-default");
+  assert.equal(body.model, "auto");
   assert.match(body.messages[0].content.parts[0], /green triangle/);
   assert.match(body.messages[0].content.parts[0], /1024x1536/);
   assert.deepEqual(body.system_hints, ["picture_v2"]);
@@ -205,7 +206,7 @@ test("web verification pauses this session and a new session can be checked", as
   await assert.rejects(client.discover(row), error => error.code === "web_verification_required" && !error.message.includes("缺少 Codex"));
   assert.equal(calls.length, count);
   challenge = false;
-  assert.deepEqual(await client.discover({ ...row, credentials: { ...row.credentials, webAccessToken: "new-web-session" } }), { model: "web-default" });
+  assert.deepEqual(await client.discover({ ...row, credentials: { ...row.credentials, webAccessToken: "new-web-session" } }), { model: "auto" });
 });
 
 test("web security challenges pause without solving or submitting a conversation", async () => {
@@ -237,7 +238,7 @@ test("HTML errors retain HTTP meaning and do not permanently pause the session",
         { status, headers: { "content-type": "text/html" } }) : json({ email: row.email }) });
     await assert.rejects(client.discover(row), { code });
     failed = false;
-    assert.deepEqual(await client.discover(row), { model: "web-default" });
+    assert.deepEqual(await client.discover(row), { model: "auto" });
     assert.equal(calls.filter(call => call.url.pathname === "/backend-api/me").length, 2);
   }
 });

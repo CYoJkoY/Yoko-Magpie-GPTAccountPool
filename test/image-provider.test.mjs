@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { webImageModels } from "../lib/web-image-models.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -60,6 +61,16 @@ async function webOnly(root, maintenance = { status: "healthy", imageQuota: 5 })
   });
 }
 
+test("web discovery timeouts are not reported as vault failures and keep private diagnostics hidden", async context => {
+  for (const name of ["TimeoutError", "AbortError"]) {
+    const { root, hooks } = await fixture(context, [], finished,
+      () => { throw new DOMException("private-network-and-account-diagnostic", name); });
+    await webOnly(root);
+    await assert.rejects(hooks.provider.models({}, { auth, refresh: true }), error =>
+      error.code === "model_discovery_timeout" && error.status === 504 && !String(error).includes("private-network-and-account-diagnostic"));
+  }
+});
+
 function webResponse(address) {
   if (address === `${webBase}/me`) return Response.json({ email: "image-test@example.org" });
   if (address === `${webBase}/conversation/init`) return Response.json({ default_model_slug: "web-vision",
@@ -99,10 +110,10 @@ test("web-only discovery exposes its own image model but never authorizes Codex 
   await webOnly(root);
   const before = await readVault(root);
   const models = await hooks.provider.models({}, { auth });
-  assert.deepEqual(Object.keys(models), ["gpt-image-web"]);
-  assert.deepEqual(models["gpt-image-web"].modalities, { input: ["text"], output: ["image"] });
-  assert.equal(models["gpt-image-web"].attachment, false);
-  assert.equal(models["gpt-image-web"].capabilities.input.image, false);
+  assert.deepEqual(Object.keys(models), webImageModels);
+  assert.deepEqual(models["gpt-image-web"].modalities, { input: ["text", "image"], output: ["image"] });
+  assert.equal(models["gpt-image-web"].attachment, true);
+  assert.equal(models["gpt-image-web"].capabilities.input.image, true);
   assert.deepEqual(requests.map(item => [item.url, item.method]), [
     [`${webBase}/me`, "GET"], [`${webBase}/conversation/init`, "POST"], [`${webBase}/models`, "GET"]]);
   for (const endpoint of ["generations", "edits"]) {
@@ -136,7 +147,7 @@ test("session-cookie-only imports can discover and draw via web without modifyin
   });
   const before = await readVault(root);
   const models = await hooks.provider.models({}, { auth });
-  assert.deepEqual(Object.keys(models), ["gpt-image-web"]);
+  assert.deepEqual(Object.keys(models), webImageModels);
   const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
   assert.equal(response.status, 200);
   assert.equal((await response.json()).data[0].b64_json, png);
@@ -248,7 +259,7 @@ test("drawing endpoints and text endpoints cannot be silently substituted", asyn
   for (const name of ["gpt-image-1.5", "unknown-image-model"]) {
     assert.equal((await options.fetch(`${codexBase}/images/generations`, generation({ model: name }))).status, 400);
   }
-  for (const name of ["gpt-image-2", "gpt-image-web"]) {
+  for (const name of ["gpt-image-2", ...webImageModels]) {
     const wrongText = await options.fetch(`${codexBase}/responses`, { method: "POST", body: JSON.stringify({ model: name, input: "test" }) });
     assert.equal(wrongText.status, 400);
   }
@@ -287,7 +298,7 @@ test("web-only generation uses web discovery, conversation and file retrieval wi
   const { hooks, options, requests, root } = await fixture(context, [], finished, webResponse);
   await webOnly(root);
   const models = await hooks.provider.models({}, { auth });
-  assert.deepEqual(Object.keys(models), ["gpt-image-web"]);
+  assert.deepEqual(Object.keys(models), webImageModels);
   const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web", response_format: "url" }));
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "no-store");
@@ -302,7 +313,7 @@ test("web-only generation uses web discovery, conversation and file retrieval wi
     assert.equal(headers.has("x-codex-image-turn-id"), false);
   }
   const conversation = JSON.parse(requests.find(item => item.url === `${webBase}/f/conversation`).body);
-  assert.equal(conversation.model, "web-vision");
+  assert.equal(conversation.model, "auto");
   assert.deepEqual(conversation.messages[0].content.parts, ["A synthetic picture"]);
   assert.equal(new Headers(requests.at(-1).headers).has("authorization"), false);
   assert.ok(requests.every(item => !item.url.startsWith(codexBase)));
@@ -328,7 +339,7 @@ test("web model capabilities can explicitly enable independent drawing discovery
   });
   await webOnly(root);
   const models = await hooks.provider.models({}, { auth });
-  assert.deepEqual(Object.keys(models), ["gpt-image-web"]);
+  assert.deepEqual(Object.keys(models), webImageModels);
   assert.deepEqual(requests.map(item => item.url), [`${webBase}/me`, `${webBase}/conversation/init`, `${webBase}/models`]);
 });
 
@@ -371,7 +382,7 @@ test("explicit model refresh clears a local web verification pause and checks th
   await assert.rejects(hooks.provider.models({}, { auth }), { code: "web_verification_required" });
   assert.equal(requests.length, 1);
   const models = await hooks.provider.models({}, { auth, refresh: true });
-  assert.deepEqual(Object.keys(models), ["gpt-image-web"]);
+  assert.deepEqual(Object.keys(models), webImageModels);
   assert.equal(requests.filter(item => item.url === `${webBase}/me`).length, 2);
 });
 

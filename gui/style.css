@@ -250,6 +250,10 @@ dialog label:has(> input[type=checkbox]) input { flex: 0 0 16px; width: 16px; mi
 #maintenanceStatus { min-height: 1.55em; }
 #maintenanceModal .actions { flex-wrap: wrap; }
 .providerHelp { margin-top: 1rem; }
+#providerModels { display: grid; gap: .5rem; margin-block: 1rem; }
+#providerModels[hidden] { display: none; }
+.providerModel { padding: .75rem; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+.providerModel small { display: block; margin-top: .3rem; color: var(--sub); }
 .providerSteps li + li { margin-top: .65rem; }
 #providerModal { max-width: min(38rem, calc(100vw - 2rem)); }
 #providerModal code { overflow-wrap: anywhere; }
