@@ -24,7 +24,7 @@ const finished = (extra = {}) => Response.json({ created: 1234567890,
 const generation = (extra = {}) => ({ method: "POST", headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ model: "gpt-image-2", prompt: "A synthetic picture", ...extra }) });
 
-async function fixture(context, items = [model("gpt-5.4-mini")], respond = finished, webRespond) {
+async function fixture(context, items = [model("gpt-5.4-mini")], respond = finished, webRespond, overrides = {}) {
   const root = await mkdtemp(join(tmpdir(), "gptfree-images-"));
   context.after(async () => {
     await flushProviderStats(root);
@@ -37,7 +37,7 @@ async function fixture(context, items = [model("gpt-5.4-mini")], respond = finis
     return { changed: 1 };
   });
   const requests = [];
-  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
+  const hooks = createPoolProvider(root, { now: () => initialTime, ...overrides, fetcher: async (url, init) => {
     requests.push({ url: String(url), ...init });
     const address = String(url);
     if (address.startsWith(`${codexBase}/models?`)) return Response.json({ models: items });
@@ -61,6 +61,172 @@ async function webOnly(root, maintenance = { status: "healthy", imageQuota: 5 })
   });
 }
 
+for (const semantic of [false, true]) test(`web generation changes accounts after ${semantic ? "semantic" : "HTTP"} preflight rate limiting and skips the cooling account`, async context => {
+  const limited = [];
+  const { options, requests, root } = await fixture(context, [], finished, (address, init) => {
+    const token = init.headers.get("Authorization");
+    if (address === `${webBase}/sentinel/chat-requirements`) {
+      if (!limited.length) limited.push(token);
+      if (limited.includes(token)) return semantic ? Response.json({ error: { code: "rate_limit_exceeded" } }) : new Response(null, { status: 429 });
+    }
+    if (address === `${webBase}/me` && token === "Bearer other-web-token") return Response.json({ email: "other-image@example.org" });
+    return webResponse(address);
+  });
+  await webOnly(root);
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows.push({ ...structuredClone(rows[0]), email: "other-image@example.org", credentials: {
+      webAccessToken: "other-web-token", webAccountId: "other-web-account", webExpiresAt: new Date(initialTime + 60000).toISOString() } });
+    return { changed: 1 };
+  });
+  const first = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  assert.equal(first.status, 200, await first.clone().text());
+  const firstAttempts = requests.filter(item => item.url === `${webBase}/sentinel/chat-requirements`);
+  assert.equal(firstAttempts.length, 2);
+  assert.notEqual(firstAttempts[0].headers.get("Authorization"), firstAttempts[1].headers.get("Authorization"));
+  const start = requests.length;
+  assert.equal((await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }))).status, 200);
+  assert.equal(requests.slice(start).some(item => item.headers?.get("Authorization") === limited[0]), false);
+  assert.equal(requests.some(item => item.url.startsWith(codexBase)), false);
+});
+
+test("web discovery network failures are sanitized and cooled without blaming the vault", async context => {
+  const { root, hooks, requests } = await fixture(context, [], finished,
+    () => { throw new TypeError("private-network-and-account-diagnostic"); });
+  await webOnly(root);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(hooks.provider.models({}, { auth }), error =>
+      error.code === "web_image_unavailable" && !String(error).includes("private-network-and-account-diagnostic"));
+  }
+  assert.equal(requests.length, 1);
+});
+
+test("a provider discovery deadline cools a stalled account and releases its reservation", async context => {
+  const keepAlive = setTimeout(() => {}, 20000);
+  context.after(() => clearTimeout(keepAlive));
+  let clock = initialTime;
+  let stall = true;
+  const { root, hooks, options, requests } = await fixture(context, [], finished, (address, init) => {
+    if (stall) return new Promise((resolve, reject) => {
+      init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+    });
+    return webResponse(address);
+  }, { now: () => clock });
+  await webOnly(root);
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows[0].credentials.webExpiresAt = new Date(initialTime + 600000).toISOString();
+    return { changed: 1 };
+  });
+  await assert.rejects(hooks.provider.models({}, { auth }), { code: "model_discovery_timeout" });
+  await assert.rejects(hooks.provider.models({}, { auth }), { code: "model_discovery_timeout" });
+  assert.equal(requests.length, 1);
+  assert.equal((await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }))).status, 429);
+  assert.equal(requests.length, 1);
+  clock += 30001;
+  stall = false;
+  assert.equal((await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }))).status, 200);
+});
+
+for (const reason of ["AbortError", "TimeoutError"]) test(`caller ${reason} cancellation of web discovery does not penalize the account`, async context => {
+  const controller = new AbortController();
+  let start;
+  const started = new Promise(resolve => { start = resolve; });
+  let stall = true;
+  const { root, options } = await fixture(context, [], finished, (address, init) => {
+    if (stall) return new Promise((resolve, reject) => {
+      start();
+      init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+    });
+    return webResponse(address);
+  });
+  await webOnly(root);
+  const pending = options.fetch(`${codexBase}/images/generations`, { ...generation({ model: "gpt-image-web" }), signal: controller.signal });
+  await started;
+  controller.abort(new DOMException("Caller cancelled", reason));
+  assert.notEqual((await pending).status, 200);
+  stall = false;
+  assert.equal((await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }))).status, 200);
+});
+
+test("the image request deadline cools stalled discovery rather than treating it as caller cancellation", async context => {
+  let start;
+  const started = new Promise(resolve => { start = resolve; });
+  const { root, options, requests } = await fixture(context, [], finished, (address, init) => new Promise((resolve, reject) => {
+    start();
+    init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+  }));
+  await webOnly(root);
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  await started;
+  context.mock.timers.tick(300001);
+  assert.equal((await pending).status, 504);
+  context.mock.timers.reset();
+  const before = requests.length;
+  assert.equal((await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }))).status, 429);
+  assert.equal(requests.length, before);
+});
+
+test("successful web discovery resets discovery backoff", async context => {
+  let clock = initialTime;
+  let rejectDiscovery = true;
+  const { root, hooks, requests } = await fixture(context, [], finished, address => {
+    if (address === `${webBase}/me` && rejectDiscovery) return new Response(null, { status: 429 });
+    return webResponse(address);
+  }, { now: () => clock });
+  await webOnly(root);
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows[0].credentials.webExpiresAt = new Date(initialTime + 600000).toISOString();
+    return { changed: 1 };
+  });
+  await assert.rejects(hooks.provider.models({}, { auth }), error => error.status === 429);
+  clock += 60001;
+  rejectDiscovery = false;
+  assert.ok((await hooks.provider.models({}, { auth }))["gpt-image-web"]);
+  clock += 60001;
+  rejectDiscovery = true;
+  await assert.rejects(hooks.provider.models({}, { auth }), error => error.status === 429);
+  clock += 60001;
+  rejectDiscovery = false;
+  assert.ok((await hooks.provider.models({}, { auth }))["gpt-image-web"]);
+  assert.equal(requests.filter(item => item.url === `${webBase}/me`).length, 4);
+});
+
+for (const rediscover of [false, true]) test(`healthy web accounts rotate despite ${rediscover ? "periodic discovery" : "a warm capability cache"}`, async context => {
+  let clock = initialTime;
+  const { root, hooks, options, requests } = await fixture(context, [], finished, (address, init) => {
+    if (address === `${webBase}/me`) {
+      const index = init.headers.get("Authorization").slice("Bearer fair-".length);
+      return Response.json({ email: `fair-${index}@example.org` });
+    }
+    return webResponse(address);
+  }, { now: () => clock });
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    const template = rows[0];
+    rows.splice(0, rows.length, ...Array.from({ length: 3 }, (_, index) => ({ ...structuredClone(template),
+      email: `fair-${index}@example.org`, credentials: { webAccessToken: `fair-${index}`, webAccountId: `fair-id-${index}`,
+        webExpiresAt: new Date(initialTime + 3600000).toISOString() } })));
+    return { changed: 1 };
+  });
+  for (let index = 0; index < 6; index++) {
+    if (rediscover) {
+      clock += 60001;
+      await hooks.provider.models({}, { auth });
+    }
+    const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+    assert.equal(response.status, 200, await response.clone().text());
+  }
+  const submitted = requests.filter(item => item.url === `${webBase}/f/conversation`);
+  assert.deepEqual(Array.from({ length: 3 }, (_, index) => submitted.filter(item =>
+    item.headers.get("Authorization") === `Bearer fair-${index}`).length), [2, 2, 2]);
+});
+
+test("request-specific HTTP400 errors do not falsely claim account cooldown", async context => {
+  const { options } = await fixture(context, [model("gpt-image-2")], () => new Response(null, { status: 400 }));
+  const response = await options.fetch(`${codexBase}/images/generations`, generation());
+  assert.equal(response.status, 502);
+  assert.doesNotMatch((await response.json()).error.message, /已进入冷却/);
+});
+
 test("web discovery timeouts are not reported as vault failures and keep private diagnostics hidden", async context => {
   for (const name of ["TimeoutError", "AbortError"]) {
     const { root, hooks } = await fixture(context, [], finished,
@@ -68,6 +234,200 @@ test("web discovery timeouts are not reported as vault failures and keep private
     await webOnly(root);
     await assert.rejects(hooks.provider.models({}, { auth, refresh: true }), error =>
       error.code === "model_discovery_timeout" && error.status === 504 && !String(error).includes("private-network-and-account-diagnostic"));
+  }
+});
+
+for (const semantic of [false, true]) test(`a web account is probed again after its ${semantic ? "semantic" : "HTTP"} discovery cooldown expires`, async context => {
+  let clock = initialTime;
+  let probes = 0;
+  const { root, hooks } = await fixture(context, [], finished, address => {
+    if (address === `${webBase}/me` && ++probes === 1) return semantic ?
+      Response.json({ error: { code: "rate_limit_exceeded" } }) : new Response(null, { status: 429 });
+    return webResponse(address);
+  }, { now: () => clock });
+  await webOnly(root);
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows[0].credentials.webExpiresAt = new Date(initialTime + 600000).toISOString();
+    return { changed: 1 };
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(hooks.provider.models({}, { auth }), { code: "web_image_rate_limited" });
+  }
+  assert.equal(probes, 1);
+  clock += 60001;
+  assert.ok((await hooks.provider.models({}, { auth }))["gpt-image-web"]);
+  assert.equal(probes, 2);
+});
+
+for (const phase of ["discovery", "preflight", "submission-json", "submission-sse"]) for (const dated of [false, true]) {
+  test(`${phase} semantic rate limiting preserves ${dated ? "HTTP-date" : "seconds"} Retry-After without replay`, async context => {
+    let clock = initialTime;
+    let limited = true;
+    const path = phase === "discovery" ? "/me" : phase === "preflight" ? "/sentinel/chat-requirements" : "/f/conversation";
+    const { root, hooks, options, requests } = await fixture(context, [], finished, address => {
+      if (limited && address === `${webBase}${path}`) {
+        limited = false;
+        const headers = { "Retry-After": dated ? new Date(initialTime + 600000).toUTCString() : "600" };
+        const value = { error: { code: "rate_limit_exceeded" } };
+        return phase === "submission-sse" ? new Response(`data: ${JSON.stringify(value)}\n\ndata: [DONE]\n\n`,
+          { headers: { ...headers, "content-type": "text/event-stream" } }) : Response.json(value, { headers });
+      }
+      return webResponse(address);
+    }, { now: () => clock });
+    await webOnly(root);
+    await changeVault(root, (await readVault(root)).revision, rows => {
+      rows[0].credentials.webExpiresAt = new Date(initialTime + 1800000).toISOString();
+      return { changed: 1 };
+    });
+    if (phase === "discovery") {
+      await assert.rejects(hooks.provider.models({}, { auth }), { code: "web_image_rate_limited" });
+    } else {
+      const failed = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+      assert.equal(failed.status, 429);
+      assert.equal((await failed.json()).error.code, "web_image_rate_limited");
+    }
+    const count = requests.length;
+    assert.equal(requests.filter(item => item.url === `${webBase}/f/conversation`).length, phase.startsWith("submission") ? 1 : 0);
+    clock += 61000;
+    const cooling = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+    assert.equal(cooling.status, 429);
+    assert.equal(requests.length, count);
+    clock = initialTime + 600001;
+    const recovered = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+    assert.equal(recovered.status, 200, await recovered.clone().text());
+  });
+}
+
+test("web discovery and generation share one half-open account reservation", async context => {
+  let clock = initialTime;
+  let probes = 0;
+  let releaseProbe, startProbe;
+  const pending = new Promise(resolve => { releaseProbe = resolve; });
+  const started = new Promise(resolve => { startProbe = resolve; });
+  context.after(() => releaseProbe());
+  const { root, hooks, options } = await fixture(context, [], finished, async address => {
+    if (address === `${webBase}/me`) {
+      if (++probes === 1) return new Response(null, { status: 429 });
+      startProbe();
+      await pending;
+    }
+    return webResponse(address);
+  }, { now: () => clock });
+  await webOnly(root);
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows[0].credentials.webExpiresAt = new Date(initialTime + 600000).toISOString();
+    return { changed: 1 };
+  });
+  await assert.rejects(hooks.provider.models({}, { auth }), { code: "web_image_rate_limited" });
+  clock += 60001;
+  const discovery = hooks.provider.models({}, { auth });
+  try {
+    await Promise.race([started, discovery.then(() => assert.fail("Recovery must probe the account"))]);
+    const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+    assert.equal(response.status, 429);
+    assert.equal(probes, 2);
+  } finally { releaseProbe(); await discovery; }
+  const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal(probes, 2);
+});
+
+test("a rejected web generation bootstrap can switch to another account", async context => {
+  let transports = 0;
+  let submissions = 0;
+  const { root, options } = await fixture(context, [], finished, undefined, { webTransportFactory: async () => {
+    const index = ++transports;
+    return { close() {}, async fetch(url, init) {
+      if (url === "https://chatgpt.com/") return new Response("", { status: index === 2 ? 403 : 200 });
+      if (url === `${webBase}/me` && init.headers.get("Authorization") === "Bearer other-web-token") {
+        return Response.json({ email: "other-image@example.org" });
+      }
+      if (url === `${webBase}/f/conversation`) submissions++;
+      return webResponse(url);
+    } };
+  } });
+  await webOnly(root);
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows.push({ ...structuredClone(rows[0]), email: "other-image@example.org", credentials: {
+      ...rows[0].credentials, webAccessToken: "other-web-token", webAccountId: "other-web-account" } });
+    return { changed: 1 };
+  });
+  const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal(transports, 4);
+  assert.equal(submissions, 1);
+});
+
+for (const challenge of ["json", "cloudflare"]) test(`${challenge} verification on an uncertain web submission never switches accounts`, async context => {
+  const { root, options, requests } = await fixture(context, [], finished, (address, init) => {
+    if (address === `${webBase}/f/conversation`) return challenge === "json" ?
+      Response.json({ error: "verification_required" }, { status: 503 }) :
+      new Response("challenge", { status: 503, headers: { "cf-mitigated": "challenge" } });
+    if (address === `${webBase}/me` && init.headers.get("Authorization") === "Bearer other-web-token") {
+      return Response.json({ email: "other-image@example.org" });
+    }
+    return webResponse(address);
+  });
+  await webOnly(root);
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows.push({ ...structuredClone(rows[0]), email: "other-image@example.org", credentials: {
+      ...rows[0].credentials, webAccessToken: "other-web-token", webAccountId: "other-web-account" } });
+    return { changed: 1 };
+  });
+  const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).error.code, "web_verification_required");
+  assert.equal(requests.filter(item => item.url === `${webBase}/f/conversation`).length, 1);
+  assert.ok(requests.every(item => !item.url.startsWith(codexBase)));
+});
+
+for (const discoverFirst of [false, true]) test(`web routing ${discoverFirst ? "prefers proven capability" : "fails over from missing capability"} before submitting`, async context => {
+  const { root, hooks, options, requests } = await fixture(context, [], finished, (address, init) => {
+    const capable = init.headers.get("Authorization") === "Bearer capable-web-token";
+    if (address === `${webBase}/me` && capable) return Response.json({ email: "capable-image@example.org" });
+    if (address === `${webBase}/conversation/init` && !capable) return Response.json({});
+    return webResponse(address);
+  });
+  await webOnly(root);
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    const capable = { ...structuredClone(rows[0]), email: "capable-image@example.org", credentials: {
+      ...rows[0].credentials, webAccessToken: "capable-web-token" } };
+    if (discoverFirst) rows.unshift(capable);
+    else rows.push(capable);
+    return { changed: 1 };
+  });
+  if (discoverFirst) assert.ok((await hooks.provider.models({}, { auth }))["gpt-image-web"]);
+  const start = requests.length;
+  const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  assert.equal(response.status, 200, await response.clone().text());
+  const submitted = requests.slice(start).filter(item => item.url === `${webBase}/f/conversation`);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].headers.get("Authorization"), "Bearer capable-web-token");
+  if (discoverFirst) assert.equal(requests.slice(start).some(item => item.headers?.get("Authorization") === `Bearer ${webToken}`), false);
+});
+
+for (const verification of [false, true]) test(`HTTP-success submission ${verification ? "verification pauses" : "quota cools"} without automatic replay`, async context => {
+  let clock = initialTime;
+  const { root, hooks, options, requests } = await fixture(context, [], finished, address => {
+    if (address === `${webBase}/f/conversation`) return Response.json({ error: {
+      code: verification ? "verification_required" : "rate_limit_exceeded" } });
+    return webResponse(address);
+  }, { now: () => clock });
+  await webOnly(root);
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows[0].credentials.webExpiresAt = new Date(initialTime + 600000).toISOString();
+    return { changed: 1 };
+  });
+  const first = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  assert.equal(first.status, verification ? 403 : 429);
+  assert.equal((await first.json()).error.code, verification ? "web_verification_required" : "web_image_rate_limited");
+  clock += 31000;
+  const second = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  assert.equal(second.status, verification ? 403 : 429);
+  assert.equal(requests.filter(item => item.url === `${webBase}/f/conversation`).length, 1);
+  if (verification) {
+    assert.ok((await hooks.provider.models({}, { auth, refresh: true }))["gpt-image-web"]);
+    assert.equal(requests.filter(item => item.url === `${webBase}/me`).length, 2);
   }
 });
 
@@ -324,8 +684,10 @@ test("plain conversation discovery never becomes implicit web image capability",
   await webOnly(root);
   await assert.rejects(hooks.provider.models({}, { auth }), error => error.code === "web_image_capability_unavailable");
   const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
-  assert.equal(response.status, 503);
-  assert.equal((await response.json()).error.code, "web_image_capability_unavailable");
+  assert.equal(response.status, 429);
+  assert.equal((await response.json()).error.code, "accounts_cooling");
+  assert.ok(Number(response.headers.get("Retry-After")) > 0);
+  assert.equal(requests.filter(item => item.url === `${webBase}/conversation/init`).length, 1);
   assert.ok(requests.length >= 3);
   assert.ok(requests.every(item => [`${webBase}/me`, `${webBase}/conversation/init`, `${webBase}/models`].includes(item.url)));
 });
@@ -367,10 +729,11 @@ test("known web verification state blocks requests before contacting either upst
   assert.equal(requests.length, 0);
 });
 
-test("explicit model refresh clears a local web verification pause and checks the same session again", async context => {
+for (const semantic of [false, true]) test(`explicit model refresh clears a ${semantic ? "JSON" : "Cloudflare"} web verification pause and checks the same session again`, async context => {
   let challenge = true;
   const { hooks, requests, root } = await fixture(context, [], finished, address => {
-    if (challenge) return new Response("challenge", { status: 403, headers: { "cf-mitigated": "challenge" } });
+    if (challenge) return semantic ? Response.json({ error: "verification_required" }, { status: 403 }) :
+      new Response("challenge", { status: 403, headers: { "cf-mitigated": "challenge" } });
     if (address === `${webBase}/me`) return Response.json({ email: "image-test@example.org" });
     if (address === `${webBase}/conversation/init`) return Response.json({});
     if (address === `${webBase}/models`) return Response.json({ models: [{ slug: "web-capable", capabilities: { image_gen: true } }] });

@@ -21,6 +21,16 @@ const message = pointer => ({ conversation_id: "conversation-1", message: { id: 
 const json = value => Response.json(value);
 const stream = text => new Response(text + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
 
+for (const verification of [false, true]) test(`HTTP200 submission ${verification ? "verification" : "quota"} keeps its semantic error and is never safe to replay`, async () => {
+  const { client, calls } = fixture({ "/backend-api/f/conversation": () => json({ error: {
+    code: verification ? "verification_required" : "rate_limit_exceeded" } }) });
+  const capability = await client.discover(row, AbortSignal.timeout(1000));
+  await assert.rejects(client.generate(row, capability, { prompt: "A test image" }, AbortSignal.timeout(1000)), error =>
+    error.code === (verification ? "web_verification_required" : "web_image_rate_limited") && error.safeToFailover !== true);
+  assert.equal(calls.filter(call => call.url.pathname === "/backend-api/f/conversation").length, 1);
+  assert.equal(Boolean(client.verificationError(row)), verification);
+});
+
 function fixture(overrides = {}) {
   const calls = [];
   const fetcher = async (raw, options = {}) => {
@@ -99,6 +109,36 @@ test("web drawing renews a browser session with cookie-only auth and retains bro
   const download = calls.find(call => call.url.origin !== "https://chatgpt.com");
   assert.ok(download);
   for (const name of ["Authorization", "Cookie", "OAI-Device-Id", "User-Agent"]) assert.equal(download.headers.has(name), false);
+});
+
+test("web generation permits account failover only before submission is accepted", async () => {
+  const preflight = fixture({ "/backend-api/sentinel/chat-requirements": () => new Response(null, { status: 429 }) });
+  await assert.rejects(preflight.client.generate(row, { model: "web-default" }, { prompt: "Synthetic picture" }),
+    error => error.code === "web_image_rate_limited" && error.safeToFailover === true);
+  assert.equal(preflight.calls.some(call => call.url.pathname === "/backend-api/f/conversation"), false);
+  const polling = fixture({
+    "/backend-api/f/conversation": () => stream(event(message())),
+    "/backend-api/conversation/conversation-1": () => new Response(null, { status: 429 }),
+  });
+  await assert.rejects(polling.client.generate(row, { model: "web-default" }, { prompt: "Synthetic picture" }),
+    error => error.code === "web_image_rate_limited" && error.safeToFailover !== true);
+  assert.equal(polling.calls.filter(call => call.url.pathname === "/backend-api/f/conversation").length, 1);
+});
+
+for (const challenge of ["json", "cloudflare"]) test(`${challenge} verification on a generation server error never permits failover`, async () => {
+  for (const status of [403, 500, 503, 504]) {
+    const { client, calls } = fixture({ "/backend-api/f/conversation": () => challenge === "json" ?
+      Response.json({ error: "verification_required" }, { status }) :
+      new Response("challenge", { status, headers: { "cf-mitigated": "challenge" } }) });
+    await assert.rejects(client.generate(row, { model: "web-default" }, { prompt: "Synthetic picture" }),
+      error => error.code === "web_verification_required" && error.safeToFailover === (status === 403) &&
+        (status === 403 || error.upstreamStatus === status));
+    const before = calls.length;
+    await assert.rejects(client.generate(row, { model: "web-default" }, { prompt: "Synthetic picture" }),
+      { code: "web_verification_required" });
+    assert.equal(calls.length, before);
+    assert.equal(calls.filter(call => call.url.pathname === "/backend-api/f/conversation").length, 1);
+  }
 });
 
 test("explicit web refresh discards temporary session tokens without changing imported browser state", async () => {

@@ -27,6 +27,87 @@ const finished = () => sse([{ type: "response.output_text.delta", delta: "Synthe
   { type: "response.completed", response: { id: "resp_synthetic", object: "response", status: "completed", output: [], usage: { input_tokens: 1, output_tokens: 2 } } }]);
 const request = (extra = {}) => ({ method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer must-not-forward" },
   body: JSON.stringify({ model: "synthetic-model", input: "Synthetic request", ...extra }) });
+const imageRequest = () => ({ method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ model: "gpt-image-2", prompt: "A test image" }) });
+
+test("discovery recovery does not clear generation-origin cooldown history", async context => {
+  const root = await fixture(context);
+  let clock = initialTime;
+  const runtime = createPoolRuntime(root, { now: () => clock });
+  const row = (await readVault(root)).rows[0];
+  runtime.rejected(row, new Response(null, { status: 429 }), "web", "generation");
+  clock += 60001;
+  runtime.recovered(row, "web", "discovery");
+  runtime.rejected(row, new Response(null, { status: 429 }), "web", "generation");
+  clock += 60001;
+  assert.equal(runtime.cooling(row, "web"), true);
+  clock += 60000;
+  assert.equal(runtime.cooling(row, "web"), false);
+  runtime.rejected(row, new Response(null, { status: 429 }), "web", "discovery");
+  clock += 60001;
+  runtime.recovered(row, "web", "discovery");
+  runtime.rejected(row, new Response(null, { status: 429 }), "web", "generation");
+  clock += 120001;
+  assert.equal(runtime.cooling(row, "web"), true);
+  clock += 120000;
+  assert.equal(runtime.cooling(row, "web"), false);
+});
+
+for (const firstSource of ["generation", "discovery"]) test(`${firstSource} cooldown survives overlapping failures and recovery from another source`, async context => {
+  const root = await fixture(context);
+  let clock = initialTime;
+  const runtime = createPoolRuntime(root, { now: () => clock });
+  const row = (await readVault(root)).rows[0];
+  const otherSource = firstSource === "generation" ? "discovery" : "generation";
+  runtime.rejected(row, new Response(null, { status: 429, headers: { "Retry-After": "600" } }), "web", firstSource);
+  clock += 1000;
+  runtime.rejected(row, new Response(null, { status: 429 }), "web", otherSource);
+  clock += 60001;
+  assert.equal(runtime.cooling(row, "web"), true);
+  runtime.recovered(row, "web", otherSource);
+  assert.equal(runtime.cooling(row, "web"), true);
+  clock = initialTime + 600001;
+  assert.equal(runtime.cooling(row, "web"), false);
+});
+
+test("a shorter same-source Retry-After cannot shorten an existing cooldown", async context => {
+  const root = await fixture(context);
+  let clock = initialTime;
+  const runtime = createPoolRuntime(root, { now: () => clock });
+  const row = (await readVault(root)).rows[0];
+  runtime.rejected(row, new Response(null, { status: 429, headers: { "Retry-After": "600" } }), "web", "generation");
+  clock += 1000;
+  runtime.rejected(row, new Response(null, { status: 429, headers: { "Retry-After": "1" } }), "web", "generation");
+  clock += 120001;
+  assert.equal(runtime.cooling(row, "web"), true);
+  clock = initialTime + 600001;
+  assert.equal(runtime.cooling(row, "web"), false);
+});
+
+for (const thirdUsable of [false, true]) test(`image account budget includes ${thirdUsable ? "mixed refresh and generation" : "failed authorization refreshes"}`, async context => {
+  const rows = Array.from({ length: 5 }, (_, index) => account(`budget-${index}@example.org`, {
+    accessToken: `expired-${index}`, refreshToken: `refresh-${index}`, expiresAt: new Date(initialTime - 1).toISOString() }));
+  const root = await fixture(context, rows);
+  const refreshes = [];
+  let posts = 0;
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
+    if (String(url).endsWith("/oauth/token")) {
+      const token = JSON.parse(init.body).refresh_token;
+      refreshes.push(token);
+      if (thirdUsable && token === rows[2].credentials.refreshToken) return Response.json({ access_token: "usable-third", expires_in: 3600 });
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    }
+    posts++;
+    return new Response(null, { status: 429 });
+  } });
+  const options = await loader(hooks);
+  const response = await options.fetch(`${codexBase}/images/generations`, imageRequest());
+  assert.equal(response.status, thirdUsable ? 429 : 401);
+  assert.equal(new Set(refreshes).size, 3);
+  assert.equal(refreshes.length, 3);
+  assert.equal(posts, thirdUsable ? 1 : 0);
+  assert.equal((await readVault(root)).rows.length, 5);
+});
 
 async function fixture(context, rows = [account()]) {
   const root = await mkdtemp(join(tmpdir(), "gptfree-provider-"));
@@ -474,11 +555,15 @@ test("expired OAuth refreshes its own credentials rather than falling back to a 
   const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
     paths.push(new URL(url).pathname);
     if (String(url).endsWith("/oauth/token")) return Response.json({ access_token: "refreshed-oauth", refresh_token: "rotated-oauth", expires_in: 3600 });
+    if (String(url).endsWith("/backend-api/me")) {
+      assert.equal(init.headers.get("authorization"), `Bearer ${credentials.webAccessToken}`);
+      return new Response(null, { status: 401 });
+    }
     assert.equal(init.headers.get("authorization"), "Bearer refreshed-oauth");
     return catalog(["oauth-model"]);
   } });
   assert.ok((await hooks.provider.models({}, { auth }))["oauth-model"]);
-  assert.deepEqual(paths, ["/oauth/token", "/backend-api/codex/models"]);
+  assert.deepEqual(paths, ["/oauth/token", "/backend-api/codex/models", "/backend-api/me"]);
   const saved = (await readVault(root)).rows[0].credentials;
   assert.equal(saved.accessToken, "refreshed-oauth");
   assert.equal(saved.webAccessToken, credentials.webAccessToken);
@@ -690,6 +775,120 @@ test("multiple proven accounts never cause a generation replay and cooling retai
   assert.equal(cooled.status, 429);
   assert.match(await cooled.text(), /accounts_cooling/);
   assert.equal(generations.length, 2);
+});
+
+test("image generation fails over once per account after an explicit rejection", async context => {
+  const root = await fixture(context, [account("first@example.org", { accessToken: "first-access" }),
+    account("second@example.org", { accessToken: "second-access" })]);
+  const attempts = [];
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jYBsAAAAASUVORK5CYII=";
+  const hooks = createPoolProvider(root, { fetcher: async (url, init) => {
+    attempts.push(init.headers.get("authorization"));
+    if (attempts.length === 1) return new Response("private upstream failure", { status: 401 });
+    return Response.json({ data: [{ b64_json: png }] });
+  } });
+  const options = await loader(hooks);
+  const result = await options.fetch(`${codexBase}/images/generations`, imageRequest());
+  assert.equal(result.status, 200);
+  assert.equal(attempts.length, 2);
+  assert.notEqual(attempts[0], attempts[1]);
+});
+
+test("image requests do not replay service or network failures", async context => {
+  const root = await fixture(context, ["one", "two", "three", "four"].map(email => account(`${email}@example.org`, { accessToken: `${email}-access` })));
+  const attempted = [];
+  const hooks = createPoolProvider(root, { fetcher: async (_url, init) => {
+    attempted.push(init.headers.get("authorization"));
+    return new Response("temporary upstream failure", { status: 503 });
+  } });
+  const options = await loader(hooks);
+  const failed = await options.fetch(`${codexBase}/images/generations`, imageRequest());
+  assert.equal(failed.status, 502);
+  assert.equal(attempted.length, 1);
+
+  const networkRoot = await fixture(context, [account("network@example.org", { accessToken: "network-access" }),
+    account("unused@example.org", { accessToken: "unused-access" })]);
+  let networkCalls = 0;
+  const networkHooks = createPoolProvider(networkRoot, { fetcher: async () => {
+    networkCalls++;
+    throw new Error("connection reset");
+  } });
+  const networkOptions = await loader(networkHooks);
+  const networkFailure = await networkOptions.fetch(`${codexBase}/images/generations`, imageRequest());
+  assert.equal(networkFailure.status, 503);
+  assert.equal(networkCalls, 1);
+});
+
+test("image rejection attempts stop at three distinct accounts and preserve the vault", async context => {
+  const rows = Array.from({ length: 5 }, (_, index) => account(`bounded-${index}@example.org`, { accessToken: `bounded-${index}` }));
+  const root = await fixture(context, rows);
+  const before = await readVault(root);
+  const tokens = [];
+  const options = await loader(createPoolProvider(root, { now: () => initialTime, fetcher: async (_url, init) => {
+    tokens.push(init.headers.get("Authorization"));
+    return new Response(null, { status: 429, headers: { "Retry-After": "60" } });
+  } }));
+  assert.equal((await options.fetch(`${codexBase}/images/generations`, imageRequest())).status, 429);
+  assert.equal(tokens.length, 3);
+  assert.equal(new Set(tokens).size, 3);
+  assert.deepEqual(await readVault(root), before);
+});
+
+test("unknown server failures cool accounts without replaying a generation", async context => {
+  const root = await fixture(context, [account("server-a@example.org"), account("server-b@example.org")]);
+  let posts = 0;
+  const options = await loader(createPoolProvider(root, { now: () => initialTime, fetcher: async () => {
+    posts++;
+    return new Response(null, { status: 500 });
+  } }));
+  assert.equal((await options.fetch(`${codexBase}/images/generations`, imageRequest())).status, 502);
+  assert.equal(posts, 1);
+  assert.equal((await options.fetch(`${codexBase}/images/generations`, imageRequest())).status, 502);
+  assert.equal(posts, 2);
+  assert.equal((await options.fetch(`${codexBase}/images/generations`, imageRequest())).status, 429);
+  assert.equal(posts, 2);
+});
+
+test("incomplete successful image responses cool accounts without duplicate submissions", async context => {
+  const root = await fixture(context);
+  let posts = 0;
+  const options = await loader(createPoolProvider(root, { now: () => initialTime, fetcher: async () => {
+    posts++;
+    return Response.json({ data: [] });
+  } }));
+  assert.equal((await options.fetch(`${codexBase}/images/generations`, imageRequest())).status, 502);
+  assert.equal(posts, 1);
+  assert.equal((await options.fetch(`${codexBase}/images/generations`, imageRequest())).status, 429);
+  assert.equal(posts, 1);
+});
+
+test("cooldown increases, honors HTTP dates, isolates channels and resets after success or credential changes", async context => {
+  const root = await fixture(context);
+  let clock = initialTime;
+  const runtime = createPoolRuntime(root, { now: () => clock });
+  const row = (await readVault(root)).rows[0];
+  runtime.rejected(row, new Response(null, { status: 503 }));
+  assert.equal(runtime.cooling(row), true);
+  assert.equal(runtime.cooling(row, "web"), false);
+  clock += 30001;
+  assert.equal(runtime.cooling(row), false);
+  runtime.rejected(row, new Response(null, { status: 503 }));
+  clock += 30001;
+  assert.equal(runtime.cooling(row), true);
+  clock += 30000;
+  assert.equal(runtime.cooling(row), false);
+  runtime.rejected(row, new Response(null, { status: 429, headers: { "Retry-After": new Date(clock + 600000).toUTCString() } }));
+  clock += 599000;
+  assert.equal(runtime.cooling(row), true);
+  clock += 2000;
+  assert.equal(runtime.cooling(row), false);
+  runtime.record(row, true);
+  runtime.rejected(row, new Response(null, { status: 503 }));
+  clock += 30001;
+  assert.equal(runtime.cooling(row), false);
+  runtime.rejected(row, new Response(null, { status: 401 }));
+  assert.equal(runtime.cooling(row), true);
+  assert.equal(runtime.cooling({ ...row, credentials: { accessToken: "updated-credential" } }), false);
 });
 
 test("cancellation during credential preparation releases the reservation without probing another account", async context => {
