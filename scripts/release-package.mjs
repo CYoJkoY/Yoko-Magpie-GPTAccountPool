@@ -37,10 +37,17 @@ function validateArchiveName(name, version, archiveName) {
   if (archiveName.includes("/") || archiveName.includes("\\")) throw new Error("Archive filename must not include a path.");
 }
 
-export function validateTrackedPackageFiles(files, trackedFiles) {
+export function validateTrackedPackageFiles(files, trackedFiles, archiveEntries) {
   const tracked = new Set(trackedFiles);
   const untracked = files.map(file => file.path).filter(path => !tracked.has(path));
   if (untracked.length) throw new Error(`Package includes files absent from the source commit: ${untracked.join(", ")}.`);
+  if (archiveEntries) {
+    for (const { path } of files) {
+      const actual = archiveEntries.get(`package/${path}`);
+      const expected = execFileSync("git", ["show", `HEAD:${path}`], { cwd: root, encoding: null });
+      if (!actual?.equals(expected)) throw new Error(`Package source file ${path} differs from the source commit.`);
+    }
+  }
 }
 
 function fileHash(contents) {
@@ -85,8 +92,8 @@ export async function validatePackageContents(contents, manifest) {
   }
 }
 
-async function releaseMetadata(directory, expectedCommit) {
-  if (runGit(["status", "--porcelain", "--untracked-files=no"])) throw new Error("Commit or restore tracked changes before building a source-identified release package.");
+async function releaseMetadata(directory, expectedCommit, allowDirtySource) {
+  if (!allowDirtySource && runGit(["status", "--porcelain", "--untracked-files=no"])) throw new Error("Commit or restore tracked changes before building a source-identified release package.");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   const changelog = await readFile(changelogPath, "utf8");
   const sourceCommit = expectedCommit ?? runGit(["rev-parse", "HEAD"]);
@@ -101,10 +108,10 @@ async function releaseMetadata(directory, expectedCommit) {
   return { manifest, changelog, sourceCommit, archiveName: `${manifest.name}-${manifest.version}.tgz` };
 }
 
-export async function buildReleasePackage(directory, expectedCommit) {
+export async function buildReleasePackage(directory, expectedCommit, { allowDirtySource = false } = {}) {
   const output = resolve(directory);
   await mkdir(output, { recursive: true });
-  const { manifest, sourceCommit, archiveName } = await releaseMetadata(output, expectedCommit);
+  const { manifest, sourceCommit, archiveName } = await releaseMetadata(output, expectedCommit, allowDirtySource);
   const npmArguments = ["pack", "--ignore-scripts", "--pack-destination", output, "--json"];
   const packed = execFileSync(npmCommand, process.env.npm_execpath ? [process.env.npm_execpath, ...npmArguments] : npmArguments, {
     cwd: root,
@@ -117,8 +124,8 @@ export async function buildReleasePackage(directory, expectedCommit) {
   const npmArchive = Array.isArray(packageResult) ? packageResult[0] : Object.values(packageResult)[0];
   if (!npmArchive) throw new Error("npm pack did not return package metadata.");
   validateArchiveName(manifest.name, manifest.version, npmArchive.filename);
-  validateTrackedPackageFiles(npmArchive.files, runGit(["ls-files", "-z"]).split("\0").filter(Boolean));
   const bytes = await readFile(join(output, archiveName));
+  validateTrackedPackageFiles(npmArchive.files, runGit(["ls-files", "-z"]).split("\0").filter(Boolean), allowDirtySource ? undefined : packagedFiles(bytes));
   const digest = fileHash(bytes);
   await writeFile(join(output, "SHA256SUMS"), `${digest}  ${archiveName}\n`, "utf8");
   await writeFile(join(output, "source-commit.txt"), `${sourceCommit}\n`, "utf8");

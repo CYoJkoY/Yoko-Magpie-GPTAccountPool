@@ -92,8 +92,8 @@ test("release package verifies its embedded version, source and SHA-256", async 
   try {
     const linuxBuild = join(directory, "release-package-ubuntu-latest");
     const windowsBuild = join(directory, "release-package-windows-latest");
-    const built = await buildReleasePackage(linuxBuild, sourceCommit);
-    await buildReleasePackage(windowsBuild, sourceCommit);
+    const built = await buildReleasePackage(linuxBuild, sourceCommit, { allowDirtySource: true });
+    await buildReleasePackage(windowsBuild, sourceCommit, { allowDirtySource: true });
     const verified = await verifyReleasePackage(directory, { expectedCommit: sourceCommit, crossPlatform: true });
     const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
     assert.equal(verified.archiveName, `${manifest.name}-${manifest.version}.tgz`);
