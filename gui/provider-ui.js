@@ -18,7 +18,7 @@ export function setupProvider({ api }) {
     byId("providerReasons").textContent = accounts ? Object.entries(accounts.reasons).filter(([reason]) => reason !== "eligible")
       .map(([reason, count]) => `${providerLabels[reason] || reason}：${count}`).join("；") : "";
     byId("providerCheck").textContent = value.check ? value.check.ok ?
-      `模型发现成功：${value.check.modelCount} 个模型。这不是一次实际生成测试。` : `模型发现失败：${value.check.error}` : "尚未检查模型权限。检查只读取模型列表，不会发送聊天请求。";
+      `模型发现成功：${value.check.modelCount} 个模型。大账号池分批检查，列表可能不完整；未列出不代表所有账号均无权限。这不是一次实际生成测试。` : `模型发现失败：${value.check.error}` : "尚未检查模型权限。检查只读取模型列表，不会发送聊天请求。";
     const catalog = byId("providerModels");
     catalog.replaceChildren();
     const channels = { codex: "Codex 对话", "codex-image": "Codex 绘图", "web-image": "ChatGPT 网页绘图" };
