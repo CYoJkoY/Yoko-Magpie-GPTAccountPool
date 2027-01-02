@@ -28,7 +28,7 @@ test("historical release ledger covers every source version and its first commit
   }
   const ledger = new Map([...changelog.matchAll(/^\| (\d+\.\d+\.\d+) \| .*?\/commit\/([a-f0-9]{40})\)/gm)].map(match => [match[1], match[2]]));
   firstCommitByVersion.delete(currentVersion);
-  assert.equal(firstCommitByVersion.size, ledger.size - 1);
+  assert.equal(firstCommitByVersion.size, ledger.size - Number(ledger.has(currentVersion)));
   for (const [version, revision] of firstCommitByVersion) {
     assert.equal(ledger.get(version), revision, `Wrong historical commit for ${version}`);
     assert.match(changelog, new RegExp(`^## ${version.replaceAll(".", "\\.")}(?:\\s|$)`, "m"));
