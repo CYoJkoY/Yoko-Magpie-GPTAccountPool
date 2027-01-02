@@ -3,6 +3,7 @@ import { authorizationLabels, maintenanceLabels, setupMaintenance } from "./main
 import { quotaAccessLabels, quotaIssues } from "./image-quota.mjs";
 import { providerLabels, setupProvider } from "./provider-ui.js";
 import { setupAuthorization } from "./authorization-ui.js";
+import { setupWebLogin } from "./web-login-ui.js";
 
 const byId = id => document.getElementById(id);
 const searchIndex = new WeakMap();
@@ -37,7 +38,7 @@ function message(id, text) {
 }
 const levels = { good: "良好", watch: "关注", risk: "风险", critical: "异常", unknown: "暂无数据", paused: "已暂停" };
 const groups = { normal: "常用组", burner: "备用组" };
-const labels = { import: "批量导入", sync: "本机同步", meta: "编辑标签与备注", tags: "批量标签", group: "调整分组", pause: "暂停管理", resume: "恢复管理", remove: "移除记录", audit: "操作记录" };
+const labels = { import: "批量导入", sync: "本机同步", meta: "编辑标签与备注", tags: "批量标签", group: "调整分组", pause: "暂停管理", resume: "恢复管理", remove: "移除记录", audit: "操作记录", "web-login": "网页会话恢复" };
 const authLabels = { "address-only": "仅邮箱", stored: "资料已保存 · 未校验", "login-required": "资料已保存 · 待登录", unverified: "令牌已保存 · 未校验", expired: "令牌已过期" };
 const fieldLabels = { password: "密码", totp: "2FA", accessToken: "访问令牌", refreshToken: "刷新令牌", idToken: "ID 令牌", sessionToken: "会话令牌", mailUrl: "邮箱链接", accountId: "账号 ID", expiresAt: "过期时间", webAccessToken: "网页访问令牌", webExpiresAt: "网页会话过期时间", webAccountId: "网页账号 ID", webSession: "网页浏览器会话" };
 const quotaLabels = { stale: "数据过期", error: "检查异常", blocked: "限流或冷却", unchecked: "未检查", paused: "已暂停" };
@@ -267,7 +268,7 @@ function clearFilters() {
 function display(next) {
   snapshot = next;
   const ready = next.accounts.filter(row => row.provider?.state === "eligible").length;
-  byId("poolReadiness").textContent = next.accounts.length ? `已登记 ${next.accounts.length} 个账号 · ${ready} 个具备本地调用条件。${ready ? "请在供应商状态中验证模型。" : "请选择下方官方 Codex 授权，或为已暂停账号恢复调用；网页会话只用于网页额度查询。"}` : "还没有账号。可导入账号并完成 Codex 授权，或点击右侧按钮完成官方授权，账号会自动加入加密号池。";
+  byId("poolReadiness").textContent = next.accounts.length ? `已登记 ${next.accounts.length} 个账号 · ${ready} 个具备 Codex 本地调用条件。网页绘图可选中一个启用账号，点击「网页登录并恢复绘图」；接入后请实际出图验证。` : "还没有账号。可先导入账号，再选择官方 Codex 授权或网页登录；两条链路独立检查。";
   recentRows.clear();
   const tags = new Set(snapshot.accounts.flatMap(row => row.meta.tags));
   const current = byId("tag").value;
@@ -731,5 +732,7 @@ for (const [name, kind] of Object.entries({ batchTags: "tags", move: "group", pa
 setupMaintenance({ api, refresh: () => load(true) });
 setupProvider({ api });
 setupAuthorization({ api, reload: () => load(), notice: text => message("notice", text),
+  selection: () => ({ ids: visible.filter(row => selected.has(row.id)).map(row => row.id), revision: snapshot.revision }) });
+setupWebLogin({ api, reload: () => load(),
   selection: () => ({ ids: visible.filter(row => selected.has(row.id)).map(row => row.id), revision: snapshot.revision }) });
 load();
