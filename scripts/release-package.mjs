@@ -37,6 +37,12 @@ function validateArchiveName(name, version, archiveName) {
   if (archiveName.includes("/") || archiveName.includes("\\")) throw new Error("Archive filename must not include a path.");
 }
 
+export function validateTrackedPackageFiles(files, trackedFiles) {
+  const tracked = new Set(trackedFiles);
+  const untracked = files.map(file => file.path).filter(path => !tracked.has(path));
+  if (untracked.length) throw new Error(`Package includes files absent from the source commit: ${untracked.join(", ")}.`);
+}
+
 function fileHash(contents) {
   return createHash("sha256").update(contents).digest("hex");
 }
@@ -111,6 +117,7 @@ export async function buildReleasePackage(directory, expectedCommit) {
   const npmArchive = Array.isArray(packageResult) ? packageResult[0] : Object.values(packageResult)[0];
   if (!npmArchive) throw new Error("npm pack did not return package metadata.");
   validateArchiveName(manifest.name, manifest.version, npmArchive.filename);
+  validateTrackedPackageFiles(npmArchive.files, runGit(["ls-files", "-z"]).split("\0").filter(Boolean));
   const bytes = await readFile(join(output, archiveName));
   const digest = fileHash(bytes);
   await writeFile(join(output, "SHA256SUMS"), `${digest}  ${archiveName}\n`, "utf8");

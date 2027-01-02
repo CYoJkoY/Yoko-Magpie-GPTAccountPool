@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { latestReleaseNotes, validateRelease } from "../scripts/check-release.mjs";
-import { buildReleasePackage, validatePackageContents, verifyReleasePackage } from "../scripts/release-package.mjs";
+import { buildReleasePackage, validatePackageContents, validateTrackedPackageFiles, verifyReleasePackage } from "../scripts/release-package.mjs";
 
 const release = { version: "1.15.0", changelog: "# Changelog\n\n## 1.15.0 — Provider improvements\n\nChanges.\n" };
 
@@ -120,4 +120,9 @@ test("release packages reject missing runtime assets and altered release documen
   }
   contents.set("package/docs/releases.md", Buffer.from("stale release guide"));
   await assert.rejects(validatePackageContents(contents, manifest), /differs from the source checkout/);
+});
+
+test("release packages reject files not tracked by the source commit", () => {
+  assert.doesNotThrow(() => validateTrackedPackageFiles([{ path: "index.mjs" }], ["index.mjs"]));
+  assert.throws(() => validateTrackedPackageFiles([{ path: "gui/injected.js" }], ["index.mjs"]), /absent from the source commit/);
 });
