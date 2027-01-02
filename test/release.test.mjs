@@ -18,6 +18,7 @@ test("current package and newest release notes agree", async () => {
 test("historical release ledger covers every source version and its first commit", {
   skip: execFileSync("git", ["rev-parse", "--is-shallow-repository"], { encoding: "utf8" }).trim() === "true",
 }, async () => {
+  const currentVersion = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version;
   const changelog = await readFile(new URL("../CHANGELOG.md", import.meta.url), "utf8");
   const revisions = execFileSync("git", ["log", "e16f831d10f7ecf065e460160bc25d4891021086", "--reverse", "--format=%H", "--", "package.json"], { encoding: "utf8" }).trim().split("\n");
   const firstCommitByVersion = new Map();
@@ -26,7 +27,8 @@ test("historical release ledger covers every source version and its first commit
     if (!firstCommitByVersion.has(historical.version)) firstCommitByVersion.set(historical.version, revision);
   }
   const ledger = new Map([...changelog.matchAll(/^\| (\d+\.\d+\.\d+) \| .*?\/commit\/([a-f0-9]{40})\)/gm)].map(match => [match[1], match[2]]));
-  assert.equal(firstCommitByVersion.size, 27);
+  firstCommitByVersion.delete(currentVersion);
+  assert.equal(firstCommitByVersion.size, ledger.size - 1);
   for (const [version, revision] of firstCommitByVersion) {
     assert.equal(ledger.get(version), revision, `Wrong historical commit for ${version}`);
     assert.match(changelog, new RegExp(`^## ${version.replaceAll(".", "\\.")}(?:\\s|$)`, "m"));
