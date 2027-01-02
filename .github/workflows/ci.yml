@@ -28,6 +28,7 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: python -B -m unittest discover -s test -p web_quota_test.py
+      - run: python -B -m unittest discover -s test -p web_image_transport_test.py
 
   dashboard:
     runs-on: ubuntu-latest

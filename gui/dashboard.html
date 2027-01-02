@@ -75,16 +75,17 @@
     <p id="providerAccounts"></p>
     <p id="providerReasons" class="hint"></p>
     <p id="providerCheck" role="status" aria-live="polite" tabindex="-1"></p>
+    <section id="providerModels" aria-label="已发现的供应商模型" hidden></section>
     <div class="actions"><button id="reloadProvider" type="button">重读状态</button><button id="connectProvider" type="button" class="primary" disabled>重新接入并检查模型</button><button id="closeProvider" type="button">关闭</button></div>
     <details class="providerHelp"><summary>使用步骤与兼容范围</summary>
     <ol class="providerSteps">
-      <li>所有已登记账号都可以接入本地供应商，但模型发现和调用需要 Codex 授权。请到 Magpie 供应商的登录选项选择<strong>官方设备码登录并加入号池（首次使用）</strong>，只在 <strong>auth.openai.com/codex/device</strong> 输入 Magpie 显示的设备码并完成授权。</li>
+      <li>Codex 对话和绘图使用独立的 Codex 授权。请到 Magpie 供应商的登录选项选择<strong>官方设备码登录并加入号池（首次使用）</strong>，只在 <strong>auth.openai.com/codex/device</strong> 输入 Magpie 显示的设备码并完成授权。网页绘图使用在“查生图额度”中明确登录并保存的网页会话。</li>
       <li>授权结果按实际登录邮箱加密保存。同邮箱已有记录会更新授权，不同邮箱会新增，暂停的账号不会自动启用。网页密码或网页登录成功本身不等于具备 Codex 权限。</li>
       <li>插件启动及账号变更后，会自动同步 <strong>GPTFree 账号池</strong> 的本地连接，不需要为每个账号再添加一个供应商。</li>
       <li>点击上方<strong>重新接入并检查模型</strong>，或到 Magpie 的<strong>设置 → 供应商</strong>检查模型列表。手动断开后可在这里重新接入。</li>
       <li>在聊天中选择此供应商返回的模型。若刚更新插件仍未出现供应商，请重新加载插件或重启 Magpie。</li>
     </ol>
-    <p class="hint">供应商标识：<code>gptfree-manager-pool</code>。目前接入 Codex / Responses，支持流式回复、工具调用、模型已声明的图片输入，以及托管绘图适配；不提供网页生图桥接。必须完成 Codex OAuth 授权，实际绘图权限以上游返回为准。读取模型列表成功不等于具备绘图权限；网页生图余额也不能证明 Codex 绘图可用。</p>
+    <p class="hint">供应商标识：<code>gptfree-manager-pool</code>。Codex / Responses 支持流式回复、工具调用和模型已声明的图片输入；Codex 绘图与 ChatGPT 网页绘图分开选模型、分开授权。列表显示调用通道和输入输出类型，不代表已验证绘图权限或剩余额度。</p>
     <p class="hint">请求前按需刷新已授权的令牌；“自动维护”中的令牌刷新开关同样生效。若出现人工验证或授权撤销，请重新授权，不会自动代输密码或绕过验证。插件不会在生成失败后换号重发；Magpie 自身的重试设置仍需单独检查。</p>
     </details>
   </dialog>

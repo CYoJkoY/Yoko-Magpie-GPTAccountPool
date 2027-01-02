@@ -162,6 +162,54 @@ test("expired JWT hints and maintenance cooldown expiry invalidate public provid
   assert.equal((await manager.snapshot()).accounts[0].provider.state, "eligible");
 });
 
+test("model checks return a credential-free catalog and expire when account eligibility changes", async context => {
+  let now = Date.now();
+  const token = `header.${Buffer.from(JSON.stringify({ exp: Math.floor(now / 1000) + 30 })).toString("base64url")}.signature`;
+  const hooks = { provider: { models: async () => ({
+    "test-chat": { name: "Test chat", reasoning: true, modalities: { input: ["text", "image"], output: ["text"] }, privateInstructions: "do-not-export" },
+    "gpt-image-2": { modalities: { input: ["text", "image"], output: ["image"] } },
+    "web-gpt-image-2.6": { modalities: { input: ["text", "image"], output: ["image"] } },
+  }) } };
+  const { connection, root, add } = await fixture(context, { hooks, now: () => now });
+  await add("models@example.org", { accessToken: token });
+  connection.attach({ client: { auth: { set: async () => {} } } });
+  const result = await connection.connect();
+  assert.equal(result.check.modelCount, 3);
+  assert.deepEqual(result.check.models.map(model => model.channel), ["codex", "codex-image", "web-image"]);
+  assert.deepEqual(result.check.models[0], { id: "test-chat", name: "Test chat", channel: "codex", input: ["text", "image"], output: ["text"], reasoning: true });
+  assert.equal(JSON.stringify(result).includes(token), false);
+  assert.equal(JSON.stringify(result).includes("do-not-export"), false);
+  await changeVault(root, (await readVault(root)).revision, rows => { rows[0].meta.disabled = true; return { changed: 1 }; });
+  assert.equal((await connection.status()).check, null);
+  await connection.sync();
+  assert.equal((await connection.status()).check, null);
+  await changeVault(root, (await readVault(root)).revision, rows => { rows[0].meta.disabled = false; return { changed: 1 }; });
+  assert.equal((await connection.status()).check, null);
+  assert.equal((await connection.connect()).check.ok, true);
+  now += 31000;
+  assert.equal((await connection.status()).check, null);
+});
+
+test("model discovery rechecks an eligibility change even when credentials stay the same", async context => {
+  let root, checks = 0;
+  const hooks = { provider: { models: async () => {
+    if (++checks === 1) await changeVault(root, (await readVault(root)).revision, rows => {
+      rows[0].meta.disabled = true;
+      return { changed: 1 };
+    });
+    else throw new ProviderError("No eligible account", 503, "pool_empty");
+    return { "test-chat": {} };
+  } } };
+  const fixtureValue = await fixture(context, { hooks });
+  root = fixtureValue.root;
+  await fixtureValue.add();
+  fixtureValue.connection.attach({ client: { auth: { set: async () => {} } } });
+  const result = await fixtureValue.connection.connect();
+  assert.equal(checks, 2);
+  assert.equal(result.check.ok, false);
+  assert.equal(result.check.code, "pool_empty");
+});
+
 test("a refreshed credential during model discovery is rechecked rather than leaving the pool pending", async context => {
   let checks = 0, root;
   const hooks = { provider: { models: async (_provider, options) => {

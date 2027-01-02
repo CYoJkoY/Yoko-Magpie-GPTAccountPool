@@ -12,6 +12,7 @@ import { createManager } from "../lib/manager.mjs";
 import { createAccountMaintenance } from "../lib/account-maintenance.mjs";
 import { acquireAccountLease, releaseAccountLease, changeWithRetry } from "../lib/account-lease.mjs";
 import { changeVault, readVault } from "../lib/pool-vault.mjs";
+import { responseBody } from "../lib/response-protocol.mjs";
 
 const auth = { type: "api", key: poolMarker };
 const initialTime = Date.parse("2026-12-01T12:00:00Z");
@@ -41,6 +42,28 @@ async function fixture(context, rows = [account()]) {
 }
 
 async function loader(hooks, getAuth = async () => auth) { return hooks.auth.loader(getAuth); }
+
+test("Codex reasoning requests normalize effort and retain encrypted history without mutating callers", () => {
+  const input = { model: "test-model", input: [{ type: "reasoning", id: "old-id", encrypted_content: "opaque-history" }],
+    reasoning: { effort: "ultra" }, include: ["other.field", "reasoning.encrypted_content"] };
+  const normalized = JSON.parse(responseBody(input, "instructions"));
+  assert.deepEqual(normalized.reasoning, { effort: "max", summary: "auto" });
+  assert.deepEqual(normalized.include, ["other.field", "reasoning.encrypted_content"]);
+  assert.equal(normalized.input[0].encrypted_content, "opaque-history");
+  assert.equal(normalized.input[0].id, undefined);
+  assert.deepEqual(input.reasoning, { effort: "ultra" });
+  assert.equal(input.input[0].id, "old-id");
+  assert.equal(JSON.parse(responseBody({ model: "test-model", input: "hello" })).include[0], "reasoning.encrypted_content");
+  const disabled = JSON.parse(responseBody({ model: "test-model", input: "hello", reasoning: { effort: "none" } }));
+  assert.deepEqual(disabled.reasoning, { effort: "none" });
+  assert.equal(disabled.include, undefined);
+});
+
+test("Codex rejects malformed reasoning and include configuration locally", () => {
+  for (const invalid of [{ reasoning: null }, { reasoning: [] }, { reasoning: "high" }, { include: "reasoning.encrypted_content" }, { include: [null] }]) {
+    assert.throws(() => responseBody({ model: "test-model", input: "hello", ...invalid }), { code: "invalid_request", status: 400 });
+  }
+});
 
 test("native hooks register a distinct provider, preserve overrides and connect without copying credentials", async context => {
   const root = await fixture(context);

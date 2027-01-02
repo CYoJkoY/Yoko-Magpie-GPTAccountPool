@@ -19,6 +19,23 @@ export function setupProvider({ api }) {
       .map(([reason, count]) => `${providerLabels[reason] || reason}：${count}`).join("；") : "";
     byId("providerCheck").textContent = value.check ? value.check.ok ?
       `模型发现成功：${value.check.modelCount} 个模型。这不是一次实际生成测试。` : `模型发现失败：${value.check.error}` : "尚未检查模型权限。检查只读取模型列表，不会发送聊天请求。";
+    const catalog = byId("providerModels");
+    catalog.replaceChildren();
+    const channels = { codex: "Codex 对话", "codex-image": "Codex 绘图", "web-image": "ChatGPT 网页绘图" };
+    const modalities = { text: "文字", image: "图片" };
+    for (const model of value.check?.ok ? value.check.models || [] : []) {
+      const entry = document.createElement("div");
+      entry.className = "providerModel";
+      const title = document.createElement("strong");
+      title.textContent = model.name;
+      const id = document.createElement("code");
+      id.textContent = model.id;
+      const details = document.createElement("small");
+      details.textContent = `${channels[model.channel] || model.channel} · 输入：${model.input.map(type => modalities[type] || type).join("、")} · 输出：${model.output.map(type => modalities[type] || type).join("、")}${model.reasoning ? " · 支持推理" : ""}`;
+      entry.append(title, document.createTextNode(" · "), id, details);
+      catalog.append(entry);
+    }
+    catalog.hidden = !catalog.childElementCount;
     byId("connectProvider").disabled = busy || !value.native || !accounts?.total;
   }
 
@@ -29,6 +46,8 @@ export function setupProvider({ api }) {
     byId("connectProvider").disabled = byId("reloadProvider").disabled = true;
     byId("providerStatus").textContent = connect ? "正在同步本地连接并读取授权模型…" : "正在读取供应商状态…";
     byId("providerCheck").textContent = "";
+    byId("providerModels").replaceChildren();
+    byId("providerModels").hidden = true;
     try {
       const result = await api(connect ? "provider/connect" : "provider", connect ? {} : undefined);
       if (current === request) {

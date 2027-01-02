@@ -452,6 +452,11 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   await click("#connectProvider");
   await frame.locator("#providerCheck").filter({ hasText: "模型发现成功" }).waitFor();
   assert.equal(modelRequests, 1);
+  assert.equal(await frame.locator("#providerModels .providerModel").count(), 2);
+  assert.match(await text("#providerModels"), /Codex 对话/);
+  assert.match(await text("#providerModels"), /Codex 绘图/);
+  assert.match(await text("#providerModels"), /gpt-image-2/);
+  assert.match(await text("#providerModels"), /输入：文字、图片 · 输出：图片/);
   await click("#connectProvider");
   await frame.locator("#providerCheck").filter({ hasText: "模型发现成功" }).waitFor();
   assert.equal(modelRequests, 2);
@@ -460,6 +465,7 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
     await frame.locator("#providerTitle").scrollIntoViewIfNeeded();
     assert.ok(await frame.locator("#providerModal").evaluate(element => element.scrollWidth <= element.clientWidth));
     await assertDialogLayout(frame, "#providerModal", width <= 640);
+    assert.ok(await frame.locator("#providerModels").evaluate(element => element.scrollWidth <= element.clientWidth));
   }
   await page.emulateMedia({ colorScheme: "light" });
   if (process.env.QA_PROVIDER_SCREENSHOT) await page.screenshot({ path: process.env.QA_PROVIDER_SCREENSHOT });
