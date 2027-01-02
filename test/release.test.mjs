@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { latestReleaseNotes, validateRelease } from "../scripts/check-release.mjs";
-import { buildReleasePackage, validatePackageContents, validateTrackedPackageFiles, verifyReleasePackage } from "../scripts/release-package.mjs";
+import { validatePackageContents, validateTrackedPackageFiles } from "../scripts/release-package.mjs";
 
 const release = { version: "1.15.0", changelog: "# Changelog\n\n## 1.15.0 — Provider improvements\n\nChanges.\n" };
 
@@ -90,18 +90,21 @@ test("release package verifies its embedded version, source and SHA-256", async 
   const directory = await mkdtemp(join(tmpdir(), "magpie-release-test-"));
   const sourceCommit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   try {
+    const fixture = join(directory, "source");
+    execFileSync("git", ["clone", "--quiet", "--no-hardlinks", process.cwd(), fixture], { encoding: "utf8" });
     const linuxBuild = join(directory, "release-package-ubuntu-latest");
     const windowsBuild = join(directory, "release-package-windows-latest");
-    const built = await buildReleasePackage(linuxBuild, sourceCommit, { allowDirtySource: true });
-    await buildReleasePackage(windowsBuild, sourceCommit, { allowDirtySource: true });
-    const verified = await verifyReleasePackage(directory, { expectedCommit: sourceCommit, crossPlatform: true });
-    const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+    const build = output => execFileSync(process.execPath, [join(fixture, "scripts/release-package.mjs"), "build", "--source-commit", sourceCommit, "--output-dir", output], { cwd: fixture, encoding: "utf8" });
+    const built = JSON.parse(build(linuxBuild));
+    build(windowsBuild);
+    const verified = JSON.parse(execFileSync(process.execPath, [join(fixture, "scripts/release-package.mjs"), "verify", "--source-commit", sourceCommit, "--artifacts-dir", directory, "--cross-platform"], { cwd: fixture, encoding: "utf8" }));
+    const manifest = JSON.parse(await readFile(join(fixture, "package.json"), "utf8"));
     assert.equal(verified.archiveName, `${manifest.name}-${manifest.version}.tgz`);
     assert.equal(verified.sha256, built.sha256);
     assert.equal(verified.sourceCommit, sourceCommit);
     const checksumPath = join(linuxBuild, "SHA256SUMS");
     await writeFile(checksumPath, "invalid checksum\n");
-    await assert.rejects(verifyReleasePackage(directory, { expectedCommit: sourceCommit, crossPlatform: true }), /SHA-256 manifest/);
+    assert.throws(() => execFileSync(process.execPath, [join(fixture, "scripts/release-package.mjs"), "verify", "--source-commit", sourceCommit, "--artifacts-dir", directory, "--cross-platform"], { cwd: fixture, encoding: "utf8" }), /SHA-256 manifest/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

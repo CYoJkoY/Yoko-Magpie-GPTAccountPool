@@ -94,8 +94,8 @@ export async function validatePackageContents(contents, manifest) {
   }
 }
 
-async function releaseMetadata(directory, expectedCommit, allowDirtySource) {
-  if (!allowDirtySource && runGit(["status", "--porcelain", "--untracked-files=no"])) throw new Error("Commit or restore tracked changes before building a source-identified release package.");
+async function releaseMetadata(directory, expectedCommit) {
+  if (runGit(["status", "--porcelain", "--untracked-files=no"])) throw new Error("Commit or restore tracked changes before building a source-identified release package.");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   const changelog = await readFile(changelogPath, "utf8");
   const sourceCommit = expectedCommit ?? runGit(["rev-parse", "HEAD"]);
@@ -110,10 +110,10 @@ async function releaseMetadata(directory, expectedCommit, allowDirtySource) {
   return { manifest, changelog, sourceCommit, archiveName: `${manifest.name}-${manifest.version}.tgz` };
 }
 
-export async function buildReleasePackage(directory, expectedCommit, { allowDirtySource = false } = {}) {
+export async function buildReleasePackage(directory, expectedCommit) {
   const output = resolve(directory);
   await mkdir(output, { recursive: true });
-  const { manifest, sourceCommit, archiveName } = await releaseMetadata(output, expectedCommit, allowDirtySource);
+  const { manifest, sourceCommit, archiveName } = await releaseMetadata(output, expectedCommit);
   const npmArguments = ["pack", "--ignore-scripts", "--pack-destination", output, "--json"];
   const packed = execFileSync(npmCommand, process.env.npm_execpath ? [process.env.npm_execpath, ...npmArguments] : npmArguments, {
     cwd: root,
@@ -127,7 +127,7 @@ export async function buildReleasePackage(directory, expectedCommit, { allowDirt
   if (!npmArchive) throw new Error("npm pack did not return package metadata.");
   validateArchiveName(manifest.name, manifest.version, npmArchive.filename);
   const bytes = await readFile(join(output, archiveName));
-  validateTrackedPackageFiles(npmArchive.files, runGit(["ls-files", "-z"]).split("\0").filter(Boolean), allowDirtySource ? undefined : packagedFiles(bytes));
+  validateTrackedPackageFiles(npmArchive.files, runGit(["ls-files", "-z"]).split("\0").filter(Boolean), packagedFiles(bytes));
   const digest = fileHash(bytes);
   await writeFile(join(output, "SHA256SUMS"), `${digest}  ${archiveName}\n`, "utf8");
   await writeFile(join(output, "source-commit.txt"), `${sourceCommit}\n`, "utf8");
