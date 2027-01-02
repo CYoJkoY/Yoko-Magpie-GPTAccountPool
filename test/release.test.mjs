@@ -18,20 +18,24 @@ test("current package and newest release notes agree", async () => {
 test("historical release ledger covers every source version and its first commit", {
   skip: execFileSync("git", ["rev-parse", "--is-shallow-repository"], { encoding: "utf8" }).trim() === "true",
 }, async () => {
-  const currentVersion = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version;
   const changelog = await readFile(new URL("../CHANGELOG.md", import.meta.url), "utf8");
-  const revisions = execFileSync("git", ["log", "HEAD", "--reverse", "--format=%H", "--", "package.json"], { encoding: "utf8" }).trim().split("\n");
+  const historyBoundary = "e16f831d10f7ecf065e460160bc25d4891021086";
+  const boundaryVersion = JSON.parse(execFileSync("git", ["show", `${historyBoundary}:package.json`], { encoding: "utf8" })).version;
+  const revisions = execFileSync("git", ["log", historyBoundary, "--reverse", "--format=%H", "--", "package.json"], { encoding: "utf8" }).trim().split("\n");
   const firstCommitByVersion = new Map();
   for (const revision of revisions) {
     const historical = JSON.parse(execFileSync("git", ["show", `${revision}:package.json`], { encoding: "utf8" }));
     if (!firstCommitByVersion.has(historical.version)) firstCommitByVersion.set(historical.version, revision);
   }
-  const ledger = new Map([...changelog.matchAll(/^\| (\d+\.\d+\.\d+) \| .*?\/commit\/([a-f0-9]{40})\)/gm)].map(match => [match[1], match[2]]));
-  firstCommitByVersion.delete(currentVersion);
-  assert.equal(firstCommitByVersion.size, ledger.size - Number(ledger.has(currentVersion)));
-  for (const [version, revision] of firstCommitByVersion) {
-    assert.equal(ledger.get(version), revision, `Wrong historical commit for ${version}`);
-    assert.match(changelog, new RegExp(`^## ${version.replaceAll(".", "\\.")}(?:\\s|$)`, "m"));
+  firstCommitByVersion.delete(boundaryVersion);
+  for (const notes of [changelog, `## 1.15.1 — Future patch\n\nChanges.\n\n${changelog}`]) {
+    const ledger = new Map([...notes.matchAll(/^\| (\d+\.\d+\.\d+) \| .*?\/commit\/([a-f0-9]{40})\)/gm)].map(match => [match[1], match[2]]));
+    ledger.delete(boundaryVersion);
+    assert.equal(firstCommitByVersion.size, ledger.size);
+    for (const [version, revision] of firstCommitByVersion) {
+      assert.equal(ledger.get(version), revision, `Wrong historical commit for ${version}`);
+      assert.match(notes, new RegExp(`^## ${version.replaceAll(".", "\\.")}(?:\\s|$)`, "m"));
+    }
   }
 });
 
