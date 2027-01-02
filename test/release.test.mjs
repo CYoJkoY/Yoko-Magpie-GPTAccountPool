@@ -20,7 +20,7 @@ test("historical release ledger covers every source version and its first commit
 }, async () => {
   const currentVersion = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version;
   const changelog = await readFile(new URL("../CHANGELOG.md", import.meta.url), "utf8");
-  const revisions = execFileSync("git", ["log", "e16f831d10f7ecf065e460160bc25d4891021086", "--reverse", "--format=%H", "--", "package.json"], { encoding: "utf8" }).trim().split("\n");
+  const revisions = execFileSync("git", ["log", "HEAD", "--reverse", "--format=%H", "--", "package.json"], { encoding: "utf8" }).trim().split("\n");
   const firstCommitByVersion = new Map();
   for (const revision of revisions) {
     const historical = JSON.parse(execFileSync("git", ["show", `${revision}:package.json`], { encoding: "utf8" }));
