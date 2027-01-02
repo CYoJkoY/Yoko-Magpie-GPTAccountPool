@@ -53,6 +53,37 @@ test("discovery recovery does not clear generation-origin cooldown history", asy
   assert.equal(runtime.cooling(row, "web"), false);
 });
 
+for (const firstSource of ["generation", "discovery"]) test(`${firstSource} cooldown survives overlapping failures and recovery from another source`, async context => {
+  const root = await fixture(context);
+  let clock = initialTime;
+  const runtime = createPoolRuntime(root, { now: () => clock });
+  const row = (await readVault(root)).rows[0];
+  const otherSource = firstSource === "generation" ? "discovery" : "generation";
+  runtime.rejected(row, new Response(null, { status: 429, headers: { "Retry-After": "600" } }), "web", firstSource);
+  clock += 1000;
+  runtime.rejected(row, new Response(null, { status: 429 }), "web", otherSource);
+  clock += 60001;
+  assert.equal(runtime.cooling(row, "web"), true);
+  runtime.recovered(row, "web", otherSource);
+  assert.equal(runtime.cooling(row, "web"), true);
+  clock = initialTime + 600001;
+  assert.equal(runtime.cooling(row, "web"), false);
+});
+
+test("a shorter same-source Retry-After cannot shorten an existing cooldown", async context => {
+  const root = await fixture(context);
+  let clock = initialTime;
+  const runtime = createPoolRuntime(root, { now: () => clock });
+  const row = (await readVault(root)).rows[0];
+  runtime.rejected(row, new Response(null, { status: 429, headers: { "Retry-After": "600" } }), "web", "generation");
+  clock += 1000;
+  runtime.rejected(row, new Response(null, { status: 429, headers: { "Retry-After": "1" } }), "web", "generation");
+  clock += 120001;
+  assert.equal(runtime.cooling(row, "web"), true);
+  clock = initialTime + 600001;
+  assert.equal(runtime.cooling(row, "web"), false);
+});
+
 for (const thirdUsable of [false, true]) test(`image account budget includes ${thirdUsable ? "mixed refresh and generation" : "failed authorization refreshes"}`, async context => {
   const rows = Array.from({ length: 5 }, (_, index) => account(`budget-${index}@example.org`, {
     accessToken: `expired-${index}`, refreshToken: `refresh-${index}`, expiresAt: new Date(initialTime - 1).toISOString() }));
