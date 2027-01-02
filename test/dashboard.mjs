@@ -451,6 +451,7 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   assert.equal(await frame.locator("#connectProvider").isEnabled(), true);
   await click("#connectProvider");
   await frame.locator("#providerCheck").filter({ hasText: "模型发现成功" }).waitFor();
+  assert.match(await frame.locator("#providerCheck").innerText(), /分批检查，列表可能不完整/);
   assert.equal(modelRequests, 1);
   assert.equal(await frame.locator("#providerModels .providerModel").count(), 2);
   assert.match(await text("#providerModels"), /Codex 对话/);

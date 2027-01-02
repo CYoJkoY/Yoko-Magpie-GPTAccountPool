@@ -9,6 +9,8 @@ The official web-login and image-quota protocol integration follows the implemen
 
 These upstream projects are distributed under the MIT License. Their license notice is retained below for the adapted integration. Versions and implementation references are listed in `docs/upstream-bulk-quota.md`.
 
+The provider-triggered native file-picker onboarding also follows the design in yang0/magpie-gptfree, with local encrypted-registry integration rather than its background import service. References and behavior are documented in `docs/provider-accounts.md`.
+
 ## MIT License
 
 Copyright (c) 2026 jm866866

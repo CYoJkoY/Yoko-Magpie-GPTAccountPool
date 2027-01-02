@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { createPoolProvider } from "../lib/pool-provider.mjs";
 import { providerID, poolMarker, codexBase } from "../lib/provider-config.mjs";
-import { accountEligibility, createPoolRuntime, providerCredentials } from "../lib/pool-runtime.mjs";
+import { accountEligibility, createPoolRuntime, providerCredentials, webEligibility } from "../lib/pool-runtime.mjs";
 import { flushProviderStats } from "../lib/provider-stats.mjs";
 import { createManager } from "../lib/manager.mjs";
 import { createAccountMaintenance } from "../lib/account-maintenance.mjs";
@@ -533,4 +533,178 @@ test("web generation is rejected locally without refresh or account replay", asy
   const options = await loader(hooks);
   assert.equal((await options.fetch(`${codexBase}/responses`, request({ model: "web-model" }))).status, 403);
   assert.deepEqual(paths, []);
+});
+
+test("discovery unions account models and routes with the selected account's own instructions", async context => {
+  const root = await fixture(context, [account("one@example.org", { accessToken: "one-access" }),
+    account("two@example.org", { accessToken: "two-access" })]);
+  const calls = [];
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
+    const token = init.headers.get("authorization");
+    calls.push({ path: new URL(url).pathname, token });
+    if (String(url).includes("/models")) {
+      const slug = token === "Bearer one-access" ? "model-one" : "model-two";
+      return Response.json({ models: [{ slug, base_instructions: `${slug} private instructions` }] });
+    }
+    const body = JSON.parse(init.body);
+    assert.equal(token, `Bearer ${body.model === "model-one" ? "one" : "two"}-access`);
+    assert.match(body.instructions, new RegExp(`${body.model} private instructions`));
+    return finished();
+  } });
+  const models = await hooks.provider.models({}, { auth });
+  assert.ok(models["model-one"]);
+  assert.ok(models["model-two"]);
+  assert.equal(calls.length, 2);
+  const options = await loader(hooks);
+  for (const model of ["model-two", "model-one"]) {
+    const response = await options.fetch(`${codexBase}/responses`, request({ model }));
+    assert.equal(response.status, 200);
+    await response.text();
+  }
+  assert.equal(calls.length, 4);
+});
+
+test("model routing can reach a fourth account without submitting to unauthorized accounts", async context => {
+  const rows = Array.from({ length: 5 }, (_, index) => account(`account-${index}@example.org`, { accessToken: `access-${index}` }));
+  const root = await fixture(context, rows);
+  const models = [], generations = [];
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
+    const token = init.headers.get("authorization");
+    if (String(url).includes("/models")) {
+      models.push(token);
+      return catalog([token === "Bearer access-3" ? "target-model" : "other-model"]);
+    }
+    generations.push(token);
+    return finished();
+  } });
+  const options = await loader(hooks);
+  const response = await options.fetch(`${codexBase}/responses`, request({ model: "target-model" }));
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.equal(models.length, 4);
+  assert.deepEqual(generations, ["Bearer access-3"]);
+  const unavailable = await options.fetch(`${codexBase}/responses`, request({ model: "absent-model" }));
+  assert.equal(unavailable.status, 403);
+  assert.match(await unavailable.text(), /model_unavailable/);
+  assert.equal(generations.length, 1);
+});
+
+test("refresh failure before generation falls through to another account and stays cooled", async context => {
+  const expired = { accessToken: "expired-access", refreshToken: "invalid-refresh", expiresAt: new Date(initialTime - 1).toISOString() };
+  const root = await fixture(context, [account("bad@example.org", expired), account("good@example.org", { accessToken: "good-access" })]);
+  let refreshes = 0, generations = 0;
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
+    if (String(url).endsWith("/oauth/token")) { refreshes++; return new Response("private-details", { status: 400 }); }
+    assert.equal(init.headers.get("authorization"), "Bearer good-access");
+    if (String(url).includes("/models")) return catalog(["target-model"]);
+    generations++;
+    return finished();
+  } });
+  const options = await loader(hooks);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await options.fetch(`${codexBase}/responses`, request({ model: "target-model" }));
+    assert.equal(response.status, 200);
+    await response.text();
+  }
+  assert.equal(refreshes, 1);
+  assert.equal(generations, 2);
+  assert.deepEqual((await readVault(root)).rows[0].credentials, expired);
+});
+
+test("refreshed identity mismatch is not persisted and cannot block a valid account", async context => {
+  const jwt = payload => `synthetic.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.synthetic`;
+  for (const payload of [{ email: "another@example.org" }, { email: "bad@example.org", chatgpt_account_id: "wrong-account" },
+    { email: "bad@example.org", exp: initialTime / 1000 - 1 }]) {
+    const original = { accessToken: "expired-access", refreshToken: "old-refresh", accountId: "expected-account", expiresAt: new Date(initialTime - 1).toISOString() };
+    const root = await fixture(context, [account("bad@example.org", original), account("good@example.org", { accessToken: "good-access" })]);
+    const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
+      if (String(url).endsWith("/oauth/token")) return Response.json({ access_token: jwt(payload), refresh_token: "must-not-persist" });
+      assert.equal(init.headers.get("authorization"), "Bearer good-access");
+      return catalog(["good-model"]);
+    } });
+    assert.ok((await hooks.provider.models({}, { auth }))["good-model"]);
+    assert.deepEqual((await readVault(root)).rows[0].credentials, original);
+  }
+});
+
+test("non-object JWT hints never crash provider admission", () => {
+  for (const payload of [null, [], 1, "not-claims"]) {
+    const token = `synthetic.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.synthetic`;
+    assert.equal(accountEligibility(account("one@example.org", { accessToken: token }), initialTime), "eligible");
+    assert.equal(webEligibility(account("one@example.org", { webAccessToken: token }), initialTime), "eligible");
+  }
+});
+
+test("discovery work is bounded and the next discovery visits previously unprobed accounts", async context => {
+  const root = await fixture(context, Array.from({ length: 35 }, (_, index) =>
+    account(`account-${index}@example.org`, { accessToken: `access-${index}` })));
+  let now = initialTime;
+  const calls = [];
+  const hooks = createPoolProvider(root, { now: () => now, fetcher: async (_url, init) => {
+    const token = init.headers.get("authorization").replace("Bearer ", "");
+    calls.push(token);
+    return catalog([`model-${token}`]);
+  } });
+  const first = await hooks.provider.models({}, { auth });
+  assert.equal(calls.length, 32);
+  assert.equal(first["model-access-34"], undefined);
+  now += 60001;
+  const second = await hooks.provider.models({}, { auth });
+  assert.equal(calls.length, 64);
+  assert.ok(second["model-access-34"]);
+});
+
+test("coalesced discovery never publishes models for an account removed while awaiting another catalog", async context => {
+  const root = await fixture(context, [account("one@example.org", { accessToken: "one-access" }), account("two@example.org", { accessToken: "two-access" })]);
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (_url, init) => {
+    const first = init.headers.get("authorization") === "Bearer one-access";
+    if (!first) await changeVault(root, (await readVault(root)).revision, rows => {
+      rows.splice(rows.findIndex(row => row.email === "one@example.org"), 1);
+      return { changed: 1 };
+    });
+    return catalog([first ? "removed-model" : "remaining-model"]);
+  } });
+  const results = await Promise.all([hooks.provider.models({}, { auth }), hooks.provider.models({}, { auth })]);
+  for (const models of results) {
+    assert.equal(models["removed-model"], undefined);
+    assert.ok(models["remaining-model"]);
+  }
+});
+
+test("multiple proven accounts never cause a generation replay and cooling retains its meaning", async context => {
+  const root = await fixture(context, [account("one@example.org", { accessToken: "one-access" }), account("two@example.org", { accessToken: "two-access" })]);
+  const generations = [];
+  const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
+    if (String(url).includes("/models")) return catalog(["target-model"]);
+    generations.push(init.headers.get("authorization"));
+    return new Response("private upstream failure", { status: generations.length === 1 ? 401 : 503 });
+  } });
+  await hooks.provider.models({}, { auth });
+  const options = await loader(hooks);
+  assert.equal((await options.fetch(`${codexBase}/responses`, request({ model: "target-model" }))).status, 401);
+  assert.equal(generations.length, 1);
+  assert.equal((await options.fetch(`${codexBase}/responses`, request({ model: "target-model" }))).status, 502);
+  assert.equal(generations.length, 2);
+  assert.notEqual(generations[0], generations[1]);
+  const cooled = await options.fetch(`${codexBase}/responses`, request({ model: "target-model" }));
+  assert.equal(cooled.status, 429);
+  assert.match(await cooled.text(), /accounts_cooling/);
+  assert.equal(generations.length, 2);
+});
+
+test("cancellation during credential preparation releases the reservation without probing another account", async context => {
+  const root = await fixture(context, [account("expired@example.org", { accessToken: "expired-access", refreshToken: "old-refresh", expiresAt: new Date(initialTime - 1).toISOString() }),
+    account("good@example.org", { accessToken: "good-access" })]);
+  const controller = new AbortController();
+  let calls = 0;
+  const runtime = createPoolRuntime(root, { now: () => initialTime, fetcher: async () => {
+    calls++;
+    controller.abort();
+    throw controller.signal.reason;
+  } });
+  await assert.rejects(runtime.reserve(controller.signal), { name: "AbortError" });
+  assert.equal(calls, 1);
+  const next = await runtime.reserve(undefined, row => row.email === "good@example.org");
+  assert.equal(next.row.email, "good@example.org");
+  next.release();
 });
