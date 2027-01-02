@@ -61,13 +61,13 @@ async function webOnly(root, maintenance = { status: "healthy", imageQuota: 5 })
   });
 }
 
-test("web generation changes accounts after preflight rate limiting and skips the cooling account", async context => {
+for (const semantic of [false, true]) test(`web generation changes accounts after ${semantic ? "semantic" : "HTTP"} preflight rate limiting and skips the cooling account`, async context => {
   const limited = [];
   const { options, requests, root } = await fixture(context, [], finished, (address, init) => {
     const token = init.headers.get("Authorization");
     if (address === `${webBase}/sentinel/chat-requirements`) {
       if (!limited.length) limited.push(token);
-      if (limited.includes(token)) return new Response(null, { status: 429 });
+      if (limited.includes(token)) return semantic ? Response.json({ error: { code: "rate_limit_exceeded" } }) : new Response(null, { status: 429 });
     }
     if (address === `${webBase}/me` && token === "Bearer other-web-token") return Response.json({ email: "other-image@example.org" });
     return webResponse(address);
@@ -99,11 +99,12 @@ test("web discovery timeouts are not reported as vault failures and keep private
   }
 });
 
-test("a web account is probed again after its discovery cooldown expires", async context => {
+for (const semantic of [false, true]) test(`a web account is probed again after its ${semantic ? "semantic" : "HTTP"} discovery cooldown expires`, async context => {
   let clock = initialTime;
   let probes = 0;
   const { root, hooks } = await fixture(context, [], finished, address => {
-    if (address === `${webBase}/me` && ++probes === 1) return new Response(null, { status: 429 });
+    if (address === `${webBase}/me` && ++probes === 1) return semantic ?
+      Response.json({ error: { code: "rate_limit_exceeded" } }) : new Response(null, { status: 429 });
     return webResponse(address);
   }, { now: () => clock });
   await webOnly(root);
@@ -442,10 +443,11 @@ test("known web verification state blocks requests before contacting either upst
   assert.equal(requests.length, 0);
 });
 
-test("explicit model refresh clears a local web verification pause and checks the same session again", async context => {
+for (const semantic of [false, true]) test(`explicit model refresh clears a ${semantic ? "JSON" : "Cloudflare"} web verification pause and checks the same session again`, async context => {
   let challenge = true;
   const { hooks, requests, root } = await fixture(context, [], finished, address => {
-    if (challenge) return new Response("challenge", { status: 403, headers: { "cf-mitigated": "challenge" } });
+    if (challenge) return semantic ? Response.json({ error: "verification_required" }, { status: 403 }) :
+      new Response("challenge", { status: 403, headers: { "cf-mitigated": "challenge" } });
     if (address === `${webBase}/me`) return Response.json({ email: "image-test@example.org" });
     if (address === `${webBase}/conversation/init`) return Response.json({});
     if (address === `${webBase}/models`) return Response.json({ models: [{ slug: "web-capable", capabilities: { image_gen: true } }] });
