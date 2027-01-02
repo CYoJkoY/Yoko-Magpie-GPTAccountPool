@@ -16,15 +16,18 @@ const account = (email = "browser@example.org") => ({ email, credentials: { webS
 }) } });
 
 function fixture(options = {}) {
-  const state = { launches: 0, closes: 0, sends: 0, downloads: 0, uploads: [], prompts: [], ...options };
+  const state = { launches: 0, closes: 0, sends: 0, downloads: 0, composerChecks: 0, uploads: [], prompts: [], ...options };
   const listeners = new Map();
   function locator(selector, parent = "") {
     const scope = parent + " " + selector;
     const result = {
       first: () => result, last: () => result,
       locator: child => locator(child, scope),
-      count: async () => selector === "img" ? Number(state.sends > 0) : scope.includes("message-author") ? state.sends : 1,
-      isVisible: async () => scope.includes("Download") ? state.sends > 0 && !state.noDownload : !state.noComposer,
+      count: async () => selector === "img" ? Number(state.sends > 0) : scope.includes("message-author") ? state.sends + Number(!!state.previousAssistant) : 1,
+      isVisible: async () => {
+        if (scope.includes("prompt-textarea")) state.composerChecks++;
+        return scope.includes("Download") ? state.sends > 0 && !state.noDownload : !state.noComposer;
+      },
       isEnabled: async () => !state.disabled,
       waitFor: async () => {},
       fill: async text => { state.prompts.push(text); },
@@ -89,6 +92,83 @@ test("browser discovery checks the selected account but never submits", async ()
   assert.deepEqual(await client.discover(account()), { model: "auto" });
   assert.equal(state.sends, 0);
   assert.equal(state.closes, 1);
+});
+
+test("discovery and generation wait for a delayed composer before proceeding", async () => {
+  for (const generation of [false, true]) {
+    const { client, state } = fixture({ noComposer: true });
+    const work = generation ? client.generate(account(), {}, { prompt: "magpie" }) : client.discover(account());
+    while (!state.composerChecks) await delay(1);
+    assert.equal(state.closes, 0);
+    assert.equal(state.sends, 0);
+    assert.equal(state.prompts.length, 0);
+    state.noComposer = false;
+    const result = await work;
+    if (generation) assert.equal((await result.json()).data[0].b64_json, png.toString("base64"));
+    else assert.deepEqual(result, { model: "auto" });
+    assert.ok(state.composerChecks >= 2);
+    assert.equal(state.sends, Number(generation));
+    assert.equal(state.closes, 1);
+  }
+});
+
+test("verification during composer readiness pauses without submitting", async () => {
+  const { client, state } = fixture({ noComposer: true });
+  const row = account();
+  const work = client.generate(row, {}, { prompt: "magpie" });
+  while (!state.composerChecks) await delay(1);
+  state.challenge = true;
+  await assert.rejects(work, { code: "web_verification_required", safeToFailover: true });
+  await assert.rejects(client.discover(row), { code: "web_verification_required" });
+  assert.equal(state.launches, 1);
+  assert.equal(state.closes, 1);
+  assert.equal(state.sends, 0);
+  assert.equal(state.prompts.length, 0);
+});
+
+test("cancellation during composer readiness closes without submitting", async () => {
+  for (const generation of [false, true]) {
+    const { client, state } = fixture({ noComposer: true });
+    const controller = new AbortController();
+    const work = generation ? client.generate(account(), {}, { prompt: "magpie" }, controller.signal) : client.discover(account(), controller.signal);
+    while (!state.composerChecks) await delay(1);
+    controller.abort(new Error("cancel composer readiness"));
+    await assert.rejects(work, error => error === controller.signal.reason);
+    state.noComposer = false;
+    await delay(1);
+    assert.equal(state.closes, 1);
+    assert.equal(state.sends, 0);
+    assert.equal(state.prompts.length, 0);
+  }
+});
+
+test("composer readiness uses the existing discovery and generation deadlines", async context => {
+  for (const generation of [false, true]) {
+    const deadline = new AbortController();
+    const timeout = context.mock.method(AbortSignal, "timeout", milliseconds => {
+      assert.equal(milliseconds, generation ? providerLimits.requestTimeoutMs : providerLimits.catalogTimeoutMs);
+      return deadline.signal;
+    });
+    const { client, state } = fixture({ noComposer: true });
+    const work = generation ? client.generate(account(), {}, { prompt: "magpie" }) : client.discover(account());
+    while (!state.composerChecks) await delay(1);
+    deadline.abort(new DOMException("composer deadline", "TimeoutError"));
+    await assert.rejects(work, generation ? error => error.code === "web_image_browser_unavailable" && !error.safeToFailover : { name: "TimeoutError" });
+    state.noComposer = false;
+    await delay(1);
+    assert.equal(state.closes, 1);
+    assert.equal(state.sends, 0);
+    assert.equal(state.prompts.length, 0);
+    timeout.mock.restore();
+  }
+});
+
+test("composer readiness rejects an existing conversation without submitting", async () => {
+  const { client, state } = fixture({ previousAssistant: true });
+  await assert.rejects(client.generate(account(), {}, { prompt: "magpie" }), { code: "web_image_capability_unavailable" });
+  assert.equal(state.closes, 1);
+  assert.equal(state.sends, 0);
+  assert.equal(state.prompts.length, 0);
 });
 
 test("browser cleanup errors do not disappear during normal discovery", async () => {

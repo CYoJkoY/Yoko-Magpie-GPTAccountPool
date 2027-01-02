@@ -256,7 +256,7 @@ dialog label:has(> input[type=checkbox]) input { flex: 0 0 16px; width: 16px; mi
 .providerModel small { display: block; margin-top: .3rem; color: var(--sub); }
 .providerSteps li + li { margin-top: .65rem; }
 #providerModal { max-width: min(38rem, calc(100vw - 2rem)); }
-#providerModal code { overflow-wrap: anywhere; }
+#providerModal p, #providerModal code { overflow-wrap: anywhere; }
 #providerModal .actions { flex-wrap: wrap; }
 #providerModal > button, #providerModal > p:not(.dialogIntro):not(:empty) { margin-top: var(--section-gap); }
 @media (max-width: 640px) {
