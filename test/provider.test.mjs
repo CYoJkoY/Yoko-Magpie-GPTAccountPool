@@ -476,11 +476,15 @@ test("expired OAuth refreshes its own credentials rather than falling back to a 
   const hooks = createPoolProvider(root, { now: () => initialTime, fetcher: async (url, init) => {
     paths.push(new URL(url).pathname);
     if (String(url).endsWith("/oauth/token")) return Response.json({ access_token: "refreshed-oauth", refresh_token: "rotated-oauth", expires_in: 3600 });
+    if (String(url).endsWith("/backend-api/me")) {
+      assert.equal(init.headers.get("authorization"), `Bearer ${credentials.webAccessToken}`);
+      return new Response(null, { status: 401 });
+    }
     assert.equal(init.headers.get("authorization"), "Bearer refreshed-oauth");
     return catalog(["oauth-model"]);
   } });
   assert.ok((await hooks.provider.models({}, { auth }))["oauth-model"]);
-  assert.deepEqual(paths, ["/oauth/token", "/backend-api/codex/models"]);
+  assert.deepEqual(paths, ["/oauth/token", "/backend-api/codex/models", "/backend-api/me"]);
   const saved = (await readVault(root)).rows[0].credentials;
   assert.equal(saved.accessToken, "refreshed-oauth");
   assert.equal(saved.webAccessToken, credentials.webAccessToken);

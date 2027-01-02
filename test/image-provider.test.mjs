@@ -121,6 +121,40 @@ for (const semantic of [false, true]) test(`a web account is probed again after 
   assert.equal(probes, 2);
 });
 
+test("web discovery and generation share one half-open account reservation", async context => {
+  let clock = initialTime;
+  let probes = 0;
+  let releaseProbe, startProbe;
+  const pending = new Promise(resolve => { releaseProbe = resolve; });
+  const started = new Promise(resolve => { startProbe = resolve; });
+  context.after(() => releaseProbe());
+  const { root, hooks, options } = await fixture(context, [], finished, async address => {
+    if (address === `${webBase}/me`) {
+      if (++probes === 1) return new Response(null, { status: 429 });
+      startProbe();
+      await pending;
+    }
+    return webResponse(address);
+  }, { now: () => clock });
+  await webOnly(root);
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows[0].credentials.webExpiresAt = new Date(initialTime + 600000).toISOString();
+    return { changed: 1 };
+  });
+  await assert.rejects(hooks.provider.models({}, { auth }), { code: "web_image_rate_limited" });
+  clock += 60001;
+  const discovery = hooks.provider.models({}, { auth });
+  try {
+    await Promise.race([started, discovery.then(() => assert.fail("Recovery must probe the account"))]);
+    const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+    assert.equal(response.status, 429);
+    assert.equal(probes, 2);
+  } finally { releaseProbe(); await discovery; }
+  const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal(probes, 2);
+});
+
 test("a rejected web generation bootstrap can switch to another account", async context => {
   let transports = 0;
   let submissions = 0;
@@ -145,6 +179,29 @@ test("a rejected web generation bootstrap can switch to another account", async 
   assert.equal(response.status, 200, await response.clone().text());
   assert.equal(transports, 4);
   assert.equal(submissions, 1);
+});
+
+for (const challenge of ["json", "cloudflare"]) test(`${challenge} verification on an uncertain web submission never switches accounts`, async context => {
+  const { root, options, requests } = await fixture(context, [], finished, (address, init) => {
+    if (address === `${webBase}/f/conversation`) return challenge === "json" ?
+      Response.json({ error: "verification_required" }, { status: 503 }) :
+      new Response("challenge", { status: 503, headers: { "cf-mitigated": "challenge" } });
+    if (address === `${webBase}/me` && init.headers.get("Authorization") === "Bearer other-web-token") {
+      return Response.json({ email: "other-image@example.org" });
+    }
+    return webResponse(address);
+  });
+  await webOnly(root);
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows.push({ ...structuredClone(rows[0]), email: "other-image@example.org", credentials: {
+      ...rows[0].credentials, webAccessToken: "other-web-token", webAccountId: "other-web-account" } });
+    return { changed: 1 };
+  });
+  const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).error.code, "web_verification_required");
+  assert.equal(requests.filter(item => item.url === `${webBase}/f/conversation`).length, 1);
+  assert.ok(requests.every(item => !item.url.startsWith(codexBase)));
 });
 
 function webResponse(address) {
@@ -400,8 +457,10 @@ test("plain conversation discovery never becomes implicit web image capability",
   await webOnly(root);
   await assert.rejects(hooks.provider.models({}, { auth }), error => error.code === "web_image_capability_unavailable");
   const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
-  assert.equal(response.status, 503);
-  assert.equal((await response.json()).error.code, "web_image_capability_unavailable");
+  assert.equal(response.status, 429);
+  assert.equal((await response.json()).error.code, "accounts_cooling");
+  assert.ok(Number(response.headers.get("Retry-After")) > 0);
+  assert.equal(requests.filter(item => item.url === `${webBase}/conversation/init`).length, 1);
   assert.ok(requests.length >= 3);
   assert.ok(requests.every(item => [`${webBase}/me`, `${webBase}/conversation/init`, `${webBase}/models`].includes(item.url)));
 });

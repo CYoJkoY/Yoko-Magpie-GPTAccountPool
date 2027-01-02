@@ -115,6 +115,22 @@ test("web generation permits account failover only before submission is accepted
   assert.equal(polling.calls.filter(call => call.url.pathname === "/backend-api/f/conversation").length, 1);
 });
 
+for (const challenge of ["json", "cloudflare"]) test(`${challenge} verification on a generation server error never permits failover`, async () => {
+  for (const status of [403, 500, 503, 504]) {
+    const { client, calls } = fixture({ "/backend-api/f/conversation": () => challenge === "json" ?
+      Response.json({ error: "verification_required" }, { status }) :
+      new Response("challenge", { status, headers: { "cf-mitigated": "challenge" } }) });
+    await assert.rejects(client.generate(row, { model: "web-default" }, { prompt: "Synthetic picture" }),
+      error => error.code === "web_verification_required" && error.safeToFailover === (status === 403) &&
+        (status === 403 || error.upstreamStatus === status));
+    const before = calls.length;
+    await assert.rejects(client.generate(row, { model: "web-default" }, { prompt: "Synthetic picture" }),
+      { code: "web_verification_required" });
+    assert.equal(calls.length, before);
+    assert.equal(calls.filter(call => call.url.pathname === "/backend-api/f/conversation").length, 1);
+  }
+});
+
 test("explicit web refresh discards temporary session tokens without changing imported browser state", async () => {
   let exchanges = 0;
   const { client, calls } = fixture({ "/api/auth/session": () => {
