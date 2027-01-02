@@ -1,6 +1,7 @@
 name: Source regression
 
 on:
+  workflow_call:
   pull_request:
   push:
     branches: [main]
@@ -18,12 +19,56 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.22.0'
       - run: npm run check:release
         env:
           RELEASE_BASE: ${{ github.event.pull_request.base.sha }}
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
       - run: npm run test:release
       - run: npm pack --dry-run --json
+
+  release-package:
+    needs: [release-metadata, test, dashboard]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    timeout-minutes: 5
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.22.0'
+      - run: npm run release:build -- --output-dir release-artifacts --source-commit "${{ github.sha }}"
+        env:
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+      - uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08
+        with:
+          name: release-package-${{ matrix.os }}
+          path: release-artifacts/
+          if-no-files-found: error
+          retention-days: 5
+
+  release-package-verify:
+    needs: release-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.22.0'
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
+        with:
+          name: release-package-ubuntu-latest
+          path: release-artifacts/release-package-ubuntu-latest
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16
+        with:
+          name: release-package-windows-latest
+          path: release-artifacts/release-package-windows-latest
+      - run: npm run release:verify -- --artifacts-dir release-artifacts --source-commit "${{ github.sha }}" --cross-platform
 
   test:
     strategy:
@@ -37,7 +82,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.22.0'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -53,7 +98,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.22.0'
       - run: npm install --no-save --ignore-scripts playwright@1.66.1
       - run: npx playwright install --with-deps chromium
       - run: node --test test/dashboard.mjs
