@@ -46,20 +46,24 @@ function fixture(options = {}) {
     };
     return result;
   }
-  const downloadDirectory = mkdtempSync(join(tmpdir(), "magpie-download-test-"));
-  const downloadPath = join(downloadDirectory, "generated.png");
+  let downloadDirectory;
   const page = { url: () => state.url || "https://chatgpt.com/", setDefaultTimeout() {}, locator,
     on: (name, listener) => { listeners.set(name, listener); }, off: name => { listeners.delete(name); },
     evaluate: async () => ({ challenge: state.challenge, limited: state.limited }),
     waitForEvent: async () => ({ path: async () => {
       if (state.noStream) return null;
+      downloadDirectory ??= mkdtempSync(join(tmpdir(), "magpie-download-test-"));
+      const downloadPath = join(downloadDirectory, "generated.png");
       const stream = createWriteStream(downloadPath);
       stream.end(state.bytes || png);
       await new Promise((resolve, reject) => { stream.once("finish", resolve); stream.once("error", reject); });
       return downloadPath;
     } }),
   };
-  const browser = { page, close: async () => { state.closes++; rmSync(downloadDirectory, { recursive: true, force: true }); }, capture: async () => {
+  const browser = { page, close: async () => {
+    state.closes++;
+    if (downloadDirectory) rmSync(downloadDirectory, { recursive: true, force: true });
+  }, capture: async () => {
     if (state.captureError) throw state.captureError;
     return { session: { user: { email: state.email || "browser@example.org" } } };
   } };
@@ -96,6 +100,18 @@ test("browser cleanup errors do not disappear during normal discovery", async ()
     error.code === "web_image_browser_unavailable" && !String(error).includes("browser cleanup failed"));
   assert.equal(state.sends, 0);
   assert.equal(state.closes, 1);
+});
+
+test("browser cleanup failure preserves the verification error and pause", async () => {
+  const { client, browser, state } = fixture({ challenge: true });
+  const close = browser.close;
+  browser.close = async () => { await close(); throw new Error("private cleanup diagnostic"); };
+  const row = account();
+  await assert.rejects(client.discover(row), { code: "web_verification_required" });
+  await assert.rejects(client.discover(row), { code: "web_verification_required" });
+  assert.equal(state.launches, 1);
+  assert.equal(state.closes, 1);
+  assert.equal(state.sends, 0);
 });
 
 test("browser discovery sanitizes setup failures and preserves cancellation", async () => {
