@@ -44,8 +44,10 @@ export function validateTrackedPackageFiles(files, trackedFiles, archiveEntries)
   if (archiveEntries) {
     for (const { path } of files) {
       const actual = archiveEntries.get(`package/${path}`);
-      const expected = execFileSync("git", ["show", `HEAD:${path}`], { cwd: root, encoding: null });
-      if (!actual?.equals(expected)) throw new Error(`Package source file ${path} differs from the source commit.`);
+      if (!actual) throw new Error(`Package source file ${path} is missing from the archive.`);
+      const actualBlob = execFileSync("git", ["hash-object", "--path", path, "--stdin"], { cwd: root, input: actual, encoding: "utf8" }).trim();
+      const expectedBlob = runGit(["rev-parse", `HEAD:${path}`]);
+      if (actualBlob !== expectedBlob) throw new Error(`Package source file ${path} differs from the source commit.`);
     }
   }
 }
