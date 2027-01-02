@@ -9,6 +9,22 @@ permissions:
   contents: read
 
 jobs:
+  release-metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm run check:release
+        env:
+          RELEASE_BASE: ${{ github.event.pull_request.base.sha }}
+      - run: npm run test:release
+      - run: npm pack --dry-run --json
+
   test:
     strategy:
       fail-fast: false

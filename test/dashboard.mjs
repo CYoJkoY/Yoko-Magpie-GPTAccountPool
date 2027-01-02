@@ -212,6 +212,8 @@ test("dashboard supports edits in Magpie's scripts-only frame", { skip: !process
   const frame = page.frameLocator("iframe");
   const click = selector => frame.locator(selector).click();
   const text = selector => frame.locator(selector).innerText();
+  const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(await text("#pluginVersion"), `运行版本 v${version}`);
   const slot = email => "s" + createHash("sha256").update(email).digest("hex").slice(0, 10);
   const accounts = {
     [slot("synthetic@example.org")]: { imageQuota: 4, quotaCheckedAt: new Date().toISOString(), successCalls: 3, failCalls: 1 },
