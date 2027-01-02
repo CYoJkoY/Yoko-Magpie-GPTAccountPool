@@ -30,6 +30,29 @@ const request = (extra = {}) => ({ method: "POST", headers: { "Content-Type": "a
 const imageRequest = () => ({ method: "POST", headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ model: "gpt-image-2", prompt: "A test image" }) });
 
+test("discovery recovery does not clear generation-origin cooldown history", async context => {
+  const root = await fixture(context);
+  let clock = initialTime;
+  const runtime = createPoolRuntime(root, { now: () => clock });
+  const row = (await readVault(root)).rows[0];
+  runtime.rejected(row, new Response(null, { status: 429 }), "web", "generation");
+  clock += 60001;
+  runtime.recovered(row, "web", "discovery");
+  runtime.rejected(row, new Response(null, { status: 429 }), "web", "generation");
+  clock += 60001;
+  assert.equal(runtime.cooling(row, "web"), true);
+  clock += 60000;
+  assert.equal(runtime.cooling(row, "web"), false);
+  runtime.rejected(row, new Response(null, { status: 429 }), "web", "discovery");
+  clock += 60001;
+  runtime.recovered(row, "web", "discovery");
+  runtime.rejected(row, new Response(null, { status: 429 }), "web", "generation");
+  clock += 120001;
+  assert.equal(runtime.cooling(row, "web"), true);
+  clock += 120000;
+  assert.equal(runtime.cooling(row, "web"), false);
+});
+
 for (const thirdUsable of [false, true]) test(`image account budget includes ${thirdUsable ? "mixed refresh and generation" : "failed authorization refreshes"}`, async context => {
   const rows = Array.from({ length: 5 }, (_, index) => account(`budget-${index}@example.org`, {
     accessToken: `expired-${index}`, refreshToken: `refresh-${index}`, expiresAt: new Date(initialTime - 1).toISOString() }));

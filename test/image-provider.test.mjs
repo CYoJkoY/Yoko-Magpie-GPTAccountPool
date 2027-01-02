@@ -126,7 +126,7 @@ test("a provider discovery deadline cools a stalled account and releases its res
   assert.equal((await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }))).status, 200);
 });
 
-test("caller cancellation of web discovery does not penalize the account", async context => {
+for (const reason of ["AbortError", "TimeoutError"]) test(`caller ${reason} cancellation of web discovery does not penalize the account`, async context => {
   const controller = new AbortController();
   let start;
   const started = new Promise(resolve => { start = resolve; });
@@ -141,10 +141,90 @@ test("caller cancellation of web discovery does not penalize the account", async
   await webOnly(root);
   const pending = options.fetch(`${codexBase}/images/generations`, { ...generation({ model: "gpt-image-web" }), signal: controller.signal });
   await started;
-  controller.abort();
+  controller.abort(new DOMException("Caller cancelled", reason));
   assert.notEqual((await pending).status, 200);
   stall = false;
   assert.equal((await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }))).status, 200);
+});
+
+test("the image request deadline cools stalled discovery rather than treating it as caller cancellation", async context => {
+  let start;
+  const started = new Promise(resolve => { start = resolve; });
+  const { root, options, requests } = await fixture(context, [], finished, (address, init) => new Promise((resolve, reject) => {
+    start();
+    init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+  }));
+  await webOnly(root);
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+  await started;
+  context.mock.timers.tick(300001);
+  assert.equal((await pending).status, 504);
+  context.mock.timers.reset();
+  const before = requests.length;
+  assert.equal((await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }))).status, 429);
+  assert.equal(requests.length, before);
+});
+
+test("successful web discovery resets discovery backoff", async context => {
+  let clock = initialTime;
+  let rejectDiscovery = true;
+  const { root, hooks, requests } = await fixture(context, [], finished, address => {
+    if (address === `${webBase}/me` && rejectDiscovery) return new Response(null, { status: 429 });
+    return webResponse(address);
+  }, { now: () => clock });
+  await webOnly(root);
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    rows[0].credentials.webExpiresAt = new Date(initialTime + 600000).toISOString();
+    return { changed: 1 };
+  });
+  await assert.rejects(hooks.provider.models({}, { auth }), error => error.status === 429);
+  clock += 60001;
+  rejectDiscovery = false;
+  assert.ok((await hooks.provider.models({}, { auth }))["gpt-image-web"]);
+  clock += 60001;
+  rejectDiscovery = true;
+  await assert.rejects(hooks.provider.models({}, { auth }), error => error.status === 429);
+  clock += 60001;
+  rejectDiscovery = false;
+  assert.ok((await hooks.provider.models({}, { auth }))["gpt-image-web"]);
+  assert.equal(requests.filter(item => item.url === `${webBase}/me`).length, 4);
+});
+
+for (const rediscover of [false, true]) test(`healthy web accounts rotate despite ${rediscover ? "periodic discovery" : "a warm capability cache"}`, async context => {
+  let clock = initialTime;
+  const { root, hooks, options, requests } = await fixture(context, [], finished, (address, init) => {
+    if (address === `${webBase}/me`) {
+      const index = init.headers.get("Authorization").slice("Bearer fair-".length);
+      return Response.json({ email: `fair-${index}@example.org` });
+    }
+    return webResponse(address);
+  }, { now: () => clock });
+  await changeVault(root, (await readVault(root)).revision, rows => {
+    const template = rows[0];
+    rows.splice(0, rows.length, ...Array.from({ length: 3 }, (_, index) => ({ ...structuredClone(template),
+      email: `fair-${index}@example.org`, credentials: { webAccessToken: `fair-${index}`, webAccountId: `fair-id-${index}`,
+        webExpiresAt: new Date(initialTime + 3600000).toISOString() } })));
+    return { changed: 1 };
+  });
+  for (let index = 0; index < 6; index++) {
+    if (rediscover) {
+      clock += 60001;
+      await hooks.provider.models({}, { auth });
+    }
+    const response = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+    assert.equal(response.status, 200, await response.clone().text());
+  }
+  const submitted = requests.filter(item => item.url === `${webBase}/f/conversation`);
+  assert.deepEqual(Array.from({ length: 3 }, (_, index) => submitted.filter(item =>
+    item.headers.get("Authorization") === `Bearer fair-${index}`).length), [2, 2, 2]);
+});
+
+test("request-specific HTTP400 errors do not falsely claim account cooldown", async context => {
+  const { options } = await fixture(context, [model("gpt-image-2")], () => new Response(null, { status: 400 }));
+  const response = await options.fetch(`${codexBase}/images/generations`, generation());
+  assert.equal(response.status, 502);
+  assert.doesNotMatch((await response.json()).error.message, /已进入冷却/);
 });
 
 test("web discovery timeouts are not reported as vault failures and keep private diagnostics hidden", async context => {
