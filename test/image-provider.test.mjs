@@ -259,6 +259,45 @@ for (const semantic of [false, true]) test(`a web account is probed again after 
   assert.equal(probes, 2);
 });
 
+for (const phase of ["discovery", "preflight", "submission-json", "submission-sse"]) for (const dated of [false, true]) {
+  test(`${phase} semantic rate limiting preserves ${dated ? "HTTP-date" : "seconds"} Retry-After without replay`, async context => {
+    let clock = initialTime;
+    let limited = true;
+    const path = phase === "discovery" ? "/me" : phase === "preflight" ? "/sentinel/chat-requirements" : "/f/conversation";
+    const { root, hooks, options, requests } = await fixture(context, [], finished, address => {
+      if (limited && address === `${webBase}${path}`) {
+        limited = false;
+        const headers = { "Retry-After": dated ? new Date(initialTime + 600000).toUTCString() : "600" };
+        const value = { error: { code: "rate_limit_exceeded" } };
+        return phase === "submission-sse" ? new Response(`data: ${JSON.stringify(value)}\n\ndata: [DONE]\n\n`,
+          { headers: { ...headers, "content-type": "text/event-stream" } }) : Response.json(value, { headers });
+      }
+      return webResponse(address);
+    }, { now: () => clock });
+    await webOnly(root);
+    await changeVault(root, (await readVault(root)).revision, rows => {
+      rows[0].credentials.webExpiresAt = new Date(initialTime + 1800000).toISOString();
+      return { changed: 1 };
+    });
+    if (phase === "discovery") {
+      await assert.rejects(hooks.provider.models({}, { auth }), { code: "web_image_rate_limited" });
+    } else {
+      const failed = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+      assert.equal(failed.status, 429);
+      assert.equal((await failed.json()).error.code, "web_image_rate_limited");
+    }
+    const count = requests.length;
+    assert.equal(requests.filter(item => item.url === `${webBase}/f/conversation`).length, phase.startsWith("submission") ? 1 : 0);
+    clock += 61000;
+    const cooling = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+    assert.equal(cooling.status, 429);
+    assert.equal(requests.length, count);
+    clock = initialTime + 600001;
+    const recovered = await options.fetch(`${codexBase}/images/generations`, generation({ model: "gpt-image-web" }));
+    assert.equal(recovered.status, 200, await recovered.clone().text());
+  });
+}
+
 test("web discovery and generation share one half-open account reservation", async context => {
   let clock = initialTime;
   let probes = 0;
